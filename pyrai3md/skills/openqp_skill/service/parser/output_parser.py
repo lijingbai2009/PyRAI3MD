@@ -165,10 +165,16 @@ def parse_export_files(config, calcdir: str, workflow) -> dict:
     method = config.method
     target_states = sorted(config.target_states)
     runtype = workflow.runtype
+    # `nstate` is the calculation ladder (how many roots the deck asked
+    # for); `state_spin` is the declared ladder the framework follows and
+    # the rows this skill reports.  They are independent declarations: a
+    # finished run may converge more roots than are extracted, so the
+    # result arrays are sized by the declared rows.
+    nsurf = len(getattr(config, 'state_spin', None) or []) or nstate
 
     results = {
-        'energy': np.zeros(nstate),
-        'gradient': np.zeros((nstate, natom, 3)),
+        'energy': np.zeros(nsurf),
+        'gradient': np.zeros((nsurf, natom, 3)),
         # Coupling channels start with no rows: a row exists only for a pair
         # this run exported (see the NAC/SOC readers below).
         'nac': np.empty((0, natom, 3)),
@@ -208,24 +214,28 @@ def parse_export_files(config, calcdir: str, workflow) -> dict:
             "orbital file2)" % calcdir)
     energies = np.loadtxt(energy_file).reshape(-1)
     offset = 1 if method == 'mrsf' else 0
-    # The file must carry a line for every state the run declares, past the
-    # reference row the spin-flip convention puts in front. Clamping with min()
-    # instead left the trailing rows at zero: the shape contract was satisfied,
-    # and a crossing search pairing a real surface with one of those rows saw a
-    # flat place rather than a missing calculation.
-    needed = nstate + offset
+    # The file must carry a line for every root the run declares (the
+    # calculation ladder) and for every row this skill reports (the
+    # declared ladder); the two are separate declarations and the larger
+    # one bounds the read. Clamping with min() instead left the trailing
+    # rows at zero: the shape contract was satisfied, and a crossing search
+    # pairing a real surface with one of those rows saw a flat place rather
+    # than a missing calculation.
+    needed = max(nstate, nsurf) + offset
     if len(energies) < needed:
         raise RuntimeError(
             "OpenQP export file 'energies' in %s carries %d line(s) while this "
-            "run declares %d state(s)%s, so state(s) %d..%d have no energy to "
-            "be read into and a zero row would be taken for a surface"
-            % (calcdir, len(energies), nstate,
+            "run needs %d state(s)%s (calculation ladder %d, declared ladder "
+            "%d), so state(s) %d..%d have no energy to be read into and a zero "
+            "row would be taken for a surface"
+            % (calcdir, len(energies), needed - offset,
                ' plus the triplet reference row the mrsf convention skips'
                if offset else '',
-               len(energies) - offset, nstate - 1))
+               nstate, nsurf, max(len(energies) - offset, 0),
+               needed - offset - 1))
     results['energy'][0] = energies[offset]
     if method != 'hf':
-        results['energy'][1:] = energies[1 + offset:needed]
+        results['energy'][1:] = energies[1 + offset:nsurf + offset]
 
     # Gradients: hf ground state = grad_0; otherwise state k -> grad_{k+1}.
     # runtype=data (compute_data, the dynamics energy+gradient path)
@@ -242,7 +252,7 @@ def parse_export_files(config, calcdir: str, workflow) -> dict:
             results['gradient'][0] = grad
         else:
             for k in target_states:
-                if not 0 <= k < nstate:
+                if not 0 <= k < nsurf:
                     continue
                 grad = _load_matrix(calcdir, f'grad_{k + 1}')
                 if grad is None:
@@ -311,7 +321,7 @@ def parse_export_files(config, calcdir: str, workflow) -> dict:
         final_energy = _read_opt_energy(os.path.join(calcdir, 'opt_status.txt'))
         if final_energy is not None:
             istate = target_states[0]
-            if 0 <= istate < nstate:
+            if 0 <= istate < nsurf:
                 results['energy'][istate] = final_energy
 
     # Hessian / frequencies: read <project>.hess.json
@@ -329,7 +339,7 @@ def parse_export_files(config, calcdir: str, workflow) -> dict:
 
             energy = hess_data.get('energy', None)
             istate = target_states[0]
-            if energy is not None and 0 <= istate < nstate:
+            if energy is not None and 0 <= istate < nsurf:
                 results['energy'][istate] = energy
 
     return results

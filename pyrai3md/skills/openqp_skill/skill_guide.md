@@ -77,6 +77,13 @@ singlets come first and triplets follow, `[tdhf]nstate_s` / `nstate_t` size
 each ladder (0 means derive from the declared rows), and `[tdhf]nstate`
 stays the configured ladder's count rather than the total.
 
+`state_spin` and `nstate` are independent declarations: `state_spin` is the
+declared ladder the framework follows and the reader reports, while `nstate`
+is the calculation ladder written to `[tdhf]`. A finished calculation may
+converge more roots than are extracted (for example `nstate 7` with three
+declared states), so the reported arrays follow `state_spin` and the export
+files are checked against `nstate`.
+
 ## Workflow
 
 1. Build config (schema build -> normalize -> validate)

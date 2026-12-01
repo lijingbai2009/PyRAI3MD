@@ -192,6 +192,43 @@ class TestReadJobtype(unittest.TestCase):
         with self.assertRaises(ValueError):
             self._pipeline(payload)
 
+    def test_skill_section_nstate_is_independent_of_the_ci_ladder(self):
+        # A read input describes a finished run in the skill section
+        # (nstate 7, the calculation ladder) while the molecule block
+        # carries the framework's extraction ladder (ci 3 spin 0).  The
+        # two declarations are independent: the merge keeps both, and the
+        # reader reports the declared rows, not the converged roots.
+        payload = _base_payload(theory=('openqp',), read={
+            'path': ['/tmp/run_1'], 'energy': True, 'gradient': True,
+            'nac': False, 'soc': False})
+        payload.pop('xtb')
+        payload['molecule'] = {'charges': 0, 'multiplicity': 1,
+                               'ci': [3], 'spin': [0]}
+        payload['openqp'] = {'nstate': 7, 'target_states': [0, 1, 2]}
+        config_, raw = self._pipeline(payload)
+        self.assertEqual(config_.system.nstate, 3)
+        state = build_state(config_, raw_config=raw)
+        skill = state.theory[0]['config']['skill_config']
+        self.assertEqual(skill['nstate'], 7)
+        self.assertEqual(skill['state_spin'], [0, 0, 0])
+
+        from pyrai3md.skills.openqp_skill.schema.adapter import (
+            build_config as build_openqp)
+        from pyrai3md.skills.openqp_skill.schema.normalize import (
+            normalize as normalize_openqp)
+        from pyrai3md.skills.openqp_skill.schema.validate import (
+            validate as validate_openqp)
+        from pyrai3md.skills.openqp_skill.service.read_support import (
+            prepare_config)
+        read_config = validate_openqp(normalize_openqp(
+            build_openqp(prepare_config(skill))))
+        self.assertEqual(read_config.system.nstate, 7)
+        self.assertEqual(read_config.system.state_spin, [0, 0, 0])
+        self.assertEqual(read_config.system.state_label, ['s', 's', 's'])
+        self.assertEqual(len(read_config.properties.energy), 3)
+        self.assertEqual(sorted(read_config.calculation.target_states),
+                         [0, 1, 2])
+
     def test_manifest_section_lists_only_accepted_keywords(self):
         import pyrai3md
         manifest_path = os.path.join(

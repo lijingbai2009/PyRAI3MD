@@ -78,7 +78,7 @@ The keywords, default values, and short descriptions are listed below. A † mar
 | opt_rmsd_grad | 0.0001 | Sets the RMS gradient threshold of the optimization through [optimize] rmsd_grad, in Hartree/Bohr; the default is 1e-4. |
 | opt_max_grad | 0.0003 | Sets the maximum gradient threshold of the optimization through [optimize] max_grad, in Hartree/Bohr; the default is 3e-4. |
 | hess_dx | 0.01 | Sets the displacement of the numerical Hessian, written as [hess] dx in Bohr; the default is 0.01. |
-| nstate | 1 | Sets the number of electronic states in the ladder. It is written as [tdhf] nstate and must agree with the length of state_spin; a two-manifold run… |
+| nstate | 1 | Sets the number of electronic states in the ladder. It is written as [tdhf] nstate and is the calculation ladder, independent of the length of state_spin (the declared ladder the framework extracts); a two-manifold run… |
 | ir_width † | 100 | Sets the half-width of the Lorentzian broadening of the IR spectrum in cm^-1; the default is 100.0. |
 | ir_scale † | 1 | Scales the intensities of the IR spectrum. The default is 1.0. |
 | uv_width † | 100 | Sets the broadening width of the UV/visible spectrum in cm^-1; the default is 100.0. |
@@ -180,7 +180,7 @@ Full descriptions for all available keywords are summarized below.
 
 **hess_dx** - Sets the displacement of the numerical Hessian, written as [hess] dx in Bohr; the default is 0.01.
 
-**nstate** - Sets the number of electronic states in the ladder, written as [tdhf] nstate. It must be at least 1, must agree with the length of state_spin, and bounds target_states. In a two-manifold run the value stays the configured ladder count rather than the total across both ladders, because each ladder is sized by nstate_s or nstate_t. The default is 1.
+**nstate** - Sets the number of electronic states in the ladder, written as [tdhf] nstate. It must be at least 1 and bounds target_states. It is the calculation ladder and is independent of state_spin: state_spin is the declared ladder the framework follows and a reader reports, so a run may converge more roots than are extracted (for example nstate 7 with three declared states). In a two-manifold run the value stays the configured ladder count rather than the total across both ladders, because each ladder is sized by nstate_s or nstate_t. The default is 1.
 
 **ir_width** - Sets the half-width of the Lorentzian broadening of the IR spectrum in cm^-1; the default is 100.0. This keyword is accepted but has no effect in v3.0.0.
 
