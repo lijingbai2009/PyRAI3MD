@@ -101,6 +101,27 @@ class TestTrainingDataTool(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.tool._dataset_from_payload(payload)
 
+    def test_extract_passes_ncpu_to_the_read_flow(self):
+        from unittest import mock
+        text = '\n'.join((
+            '&control', 'title t', 'jobtype read', 'theory xtb', '',
+            '&read', 'path /tmp/run', '',
+            '&molecule', 'charges 0', 'multiplicity 1', 'ci 1',
+            'spin 0', '',
+            '&xtb', 'method gfn2', '',
+        ))
+        with open('read.input', 'w') as handle:
+            handle.write(text)
+        payload = {'title': 't', 'skill': 'xtb_skill',
+                   'paths': ['/tmp/run'],
+                   'requested': ['energy', 'gradient'],
+                   'frames': [_frame()], 'missing': []}
+        with mock.patch('pyrai3md.pmd.run',
+                        return_value=payload) as run_mock:
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.tool._extract('read.input', 'data.json', 3)
+        run_mock.assert_called_once_with('read.input', ncpu=3)
+
     def test_legacy_json_is_read(self):
         legacy = {
             'natom': 2, 'ncharge': 0, 'nstate': 1, 'nnac': 0, 'nsoc': 0,

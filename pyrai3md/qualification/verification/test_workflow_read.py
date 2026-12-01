@@ -120,6 +120,32 @@ class TestWorkflowRead(unittest.TestCase):
             run(self.input)
         self.assertEqual(seen, ['gfn2_energy'])
 
+    def test_paths_are_read_in_a_process_pool(self):
+        calcs = []
+        for index, energy in enumerate((-1.1, -1.2, -1.3)):
+            folder = os.path.join(self.work, 'calc_%d' % index)
+            _write_xtb_calc(folder)
+            engrad = os.path.join(folder, 'mol.engrad')
+            with open(engrad) as handle:
+                text = handle.read()
+            with open(engrad, 'w') as handle:
+                handle.write(text.replace('-1.1372838', str(energy)))
+            calcs.append(folder)
+        _read_input(self.input, calcs)
+        payload = run(self.input, ncpu=3)
+        self.assertEqual([frame['path'] for frame in payload['frames']],
+                         calcs)
+        self.assertEqual([frame['energy'][0] for frame in payload['frames']],
+                         [-1.1, -1.2, -1.3])
+
+    def test_a_failing_path_is_reported_from_the_pool(self):
+        other = os.path.join(self.work, 'calc_2')
+        _write_xtb_calc(other)
+        _read_input(self.input, [self.calc,
+                                 os.path.join(self.work, 'gone'), other])
+        with self.assertRaises(ReadExtractionError):
+            run(self.input, ncpu=3)
+
     def test_missing_path_is_reported(self):
         _read_input(self.input, os.path.join(self.work, 'not_there'))
         with self.assertRaises(ReadExtractionError):

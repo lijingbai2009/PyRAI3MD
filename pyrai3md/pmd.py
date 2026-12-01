@@ -59,7 +59,7 @@ def main():
     run(input_file, info_only=info_only)
 
 
-def run(input_file, info_only=False):
+def run(input_file, info_only=False, ncpu=1):
     """Main execution pipeline.
 
     Flow:
@@ -75,6 +75,9 @@ def run(input_file, info_only=False):
         Path to the input file.
     info_only : bool, optional
         If True, only print parsed info without running.
+    ncpu : int, optional
+        Worker processes a read run uses to open its paths. Ignored by
+        every other jobtype.
 
     Returns
     -------
@@ -124,10 +127,9 @@ def run(input_file, info_only=False):
 
     # A read run returns its frames and writes nothing: no run log, no
     # data artifact, no result file. The caller owns persistence.
-    from .workflow.read import is_read_jobtype
+    from .workflow.read import is_read_jobtype, read_calculations
     if is_read_jobtype(state):
-        from .workflow import execute
-        return execute(state)
+        return read_calculations(state, ncpu=ncpu)
 
     return run_with_logger(state, start_time=run_start)
 

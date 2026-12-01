@@ -17,7 +17,7 @@ The data operations work on the canonical JSON (and read a legacy
 
 Usage
 -----
-    python tools/training_data.py extract  read.yaml [-o data.json]
+    python tools/training_data.py extract  read.yaml [-o data.json] [-n N]
     python tools/training_data.py shuffle  data.json [-s 1234] [-g 200]
     python tools/training_data.py split    data.json -p 200 [-r 0]
     python tools/training_data.py merge    data.json data2.json [...]
@@ -60,6 +60,10 @@ def main(argv=None):
                         'control.jobtype read and a read section')
     extract.add_argument('-o', '--output', default='data.json',
                          help='output JSON (default: data.json)')
+    extract.add_argument('-n', '--ncpu', type=int, default=0,
+                         help='worker processes for reading the paths '
+                              '(0: one per path, capped at the CPU count; '
+                              '1: read in this process; default: 0)')
 
     shuffle = sub.add_parser('shuffle', help='shuffle the frames')
     shuffle.add_argument('data', help='training-data JSON')
@@ -96,7 +100,7 @@ def main(argv=None):
 
     args = parser.parse_args(argv)
     if args.command == 'extract':
-        return _extract(args.input, args.output)
+        return _extract(args.input, args.output, args.ncpu)
     if args.command == 'shuffle':
         return _shuffle(args.data, args.seed, args.group)
     if args.command == 'split':
@@ -113,7 +117,7 @@ def main(argv=None):
 
 # ---- extract ---------------------------------------------------------
 
-def _extract(input_file, output):
+def _extract(input_file, output, ncpu=0):
     raw = parse_input(input_file)
     jobtype = _jobtype(raw)
     if 'read' not in jobtype:
@@ -122,7 +126,7 @@ def _extract(input_file, output):
             "add a read section before extracting" % (jobtype,))
 
     from pyrai3md.pmd import run
-    payload = run(input_file)
+    payload = run(input_file, ncpu=ncpu)
     dataset = _dataset_from_payload(payload)
     dataset.save(output)
 

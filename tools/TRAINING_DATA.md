@@ -6,7 +6,7 @@ framework feature (`jobtype read`); the tool owns the filtering,
 statistics and JSON file.
 
 ```bash
-python tools/training_data.py extract  read.yaml [-o data.json]
+python tools/training_data.py extract  read.yaml [-o data.json] [-n N]
 python tools/training_data.py shuffle  data.json [-s 1234] [-g 200]
 python tools/training_data.py split    data.json -p 200 [-r 0]
 python tools/training_data.py merge    data.json data2.json [...]
@@ -116,7 +116,17 @@ read:
 For a single-point directory the profile is derived from the labels
 (e.g. `energy gradient`).
 
-### 1.5 Supported skills
+### 1.6 Parallel reading
+
+`extract` spreads the paths over a process pool (spawn context) and
+restores the input order when the frames come back, so the dataset keeps
+the order the `read` section lists. `-n N` sets the worker count; the
+default `0` uses one worker per path capped at the CPU count, and
+`-n 1` reads every path in this process. A failing path is carried back
+as data, so one broken directory does not hide the failures of the
+others; the run ends with one `read path failed` error listing them all.
+
+### 1.7 Supported skills
 
 File-based readers exist for OpenMolcas, ORCA, BAGEL, xTB, OpenQP, CP2K
 and LAMMPS. PySCF, QDM and the neural network potential compute in
@@ -218,5 +228,6 @@ per-frame vector, which is the canonical `(nframe, nsoc)` layout.
   not read; the analyzer reports it rather than mixing center frames.
 - No channel is invented: `cell`, `pbc` and `charge` are written only
   when a skill actually returns them.
-- `extract` reads directories sequentially; it does not parallelize
-  across paths.
+- `extract` reads the paths through a process pool; `-n` sets the
+  worker count (0, the default, is one per path capped at the CPU
+  count).
