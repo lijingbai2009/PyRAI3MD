@@ -77,6 +77,56 @@ class TestReadJobtype(unittest.TestCase):
         self.assertEqual(skill['jobtype'], 'energy gradient')
         self.assertEqual(state.theory[0]['capabilities'], [])
 
+    def test_yaml_read_needs_no_input_geometry(self):
+        payload = _base_payload()
+        del payload['atoms']
+        del payload['coordinates']
+        config_, raw = self._pipeline(payload)
+        self.assertEqual(config_.system.natom, 0)
+        state = build_state(config_, raw_config=raw)
+        self.assertEqual(state.jobtype, 'read')
+        self.assertEqual(len(state.theory), 1)
+
+    def test_classic_read_needs_no_coordinate_file(self):
+        text = '\n'.join((
+            '&control',
+            'title classic_read',
+            'jobtype read',
+            'theory xtb',
+            '',
+            '&read',
+            'path /tmp/run_1',
+            'energy 1',
+            'gradient 1',
+            'nac 0',
+            'soc 0',
+            '',
+            '&molecule',
+            'charges 0',
+            'multiplicity 1',
+            'ci 1',
+            'spin 0',
+            '',
+            '&xtb',
+            'method gfn2',
+            '',
+        ))
+        path = os.path.join(self.work, 'classic_no_xyz.input')
+        with open(path, 'w') as handle:
+            handle.write(text)
+        raw = parse_input(path)
+        config_ = validate(normalize(build_config(raw)))
+        self.assertEqual(config_.jobtype, 'read')
+        self.assertEqual(config_.system.natom, 0)
+
+    def test_non_read_input_still_requires_coordinates(self):
+        payload = _base_payload(jobtype='energy')
+        payload.pop('read')
+        del payload['atoms']
+        del payload['coordinates']
+        with self.assertRaises(ValueError):
+            self._pipeline(payload)
+
     def test_classic_read_section_has_no_end_marker(self):
         xyz = os.path.join(self.work, 'classic.xyz')
         with open(xyz, 'w') as handle:

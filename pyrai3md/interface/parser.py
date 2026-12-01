@@ -27,7 +27,8 @@ def parse_input(input_file):
     This is the single entry point for the Interface layer. It performs:
     1. Parse input file to raw section dict
     2. Load coordinate and velocity files
-    3. Validate that coordinates are resolved
+    3. Validate that coordinates are resolved, unless the run is a read
+       extraction, which takes its geometry from the artifacts it opens
 
     Parameters
     ----------
@@ -68,8 +69,11 @@ def parse_input(input_file):
     # Resolve a skill-declared initial-guess file next to the input
     raw_config = _detect_initial_guess(raw_config, input_file)
 
-    # Validate that coordinates are resolved
-    _validate_structure(raw_config)
+    # A read run opens finished artifacts and owns no structure: the
+    # geometry it returns comes from the artifacts themselves, so the
+    # input carries no atoms/coordinates to resolve.
+    if not _is_read_jobtype(raw_config):
+        _validate_structure(raw_config)
 
     return raw_config
 
@@ -413,6 +417,25 @@ def _detect_initial_guess(raw_config, input_file):
                 }
                 return raw_config
     return raw_config
+
+
+def _is_read_jobtype(raw_config):
+    """Whether the input declares the read-only extraction jobtype.
+
+    Reads the declaration without normalizing or validating the rest of
+    the input: the read section and its checks belong to the schema
+    layer, this only decides whether the interface demands a geometry.
+    """
+    if not isinstance(raw_config, dict):
+        return False
+    control = raw_config.get('control')
+    value = control.get('jobtype', '') if isinstance(control, dict) else ''
+    if not value:
+        value = (raw_config.get('control.jobtype')
+                 or raw_config.get('jobtype') or '')
+    if isinstance(value, (list, tuple)):
+        value = ' '.join(str(item) for item in value)
+    return 'read' in str(value).lower().split()
 
 
 def _validate_structure(raw_config):
