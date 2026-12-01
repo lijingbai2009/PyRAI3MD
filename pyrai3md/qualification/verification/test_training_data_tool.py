@@ -132,6 +132,11 @@ class TestTrainingDataTool(unittest.TestCase):
             ['extract', 'read.input', '-o', 'data.json'])
         run_mock.assert_called_once_with('read.input', ncpu=1)
 
+    def test_extract_accepts_ncpu_before_the_command(self):
+        run_mock = self._extract_mock(
+            ['-n', '2', 'extract', 'read.input', '-o', 'data.json'])
+        run_mock.assert_called_once_with('read.input', ncpu=2)
+
     def test_legacy_json_is_read(self):
         legacy = {
             'natom': 2, 'ncharge': 0, 'nstate': 1, 'nnac': 0, 'nsoc': 0,

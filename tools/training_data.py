@@ -63,6 +63,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description='Extract and handle PyRAI3MD training data.',
         epilog=_USAGE, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('-n', '--ncpu', type=int, default=1,
+                        help='worker processes for reading extract paths '
+                             '(default: 1; other commands ignore it)')
     sub = parser.add_subparsers(dest='command', required=True)
 
     extract = sub.add_parser(
@@ -71,7 +74,8 @@ def main(argv=None):
                         'control.jobtype read and a read section')
     extract.add_argument('-o', '--output', default='data.json',
                          help='output JSON (default: data.json)')
-    extract.add_argument('-n', '--ncpu', type=int, default=1,
+    extract.add_argument('-n', '--ncpu', type=int,
+                         default=argparse.SUPPRESS,
                          help='worker processes for reading the paths '
                               '(1: read in this process; default: 1)')
 
