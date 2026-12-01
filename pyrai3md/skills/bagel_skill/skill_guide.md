@@ -100,7 +100,7 @@ Key fields in the JSON config:
 - `point_charges`: Optional background charges [charge, x, y, z]
 - `charges`: Total charge (default: 0)
 - `multiplicity`: Spin multiplicity (default: 1)
-- `nstate`: Number of electronic states (default: 1)
+- `nstate`: Number of electronic states in the calculation ladder written to the deck (default: 1); independent of `state_spin`, which is the declared ladder the reader reports
 - `profile`: Calculation profile (e.g. 'casscf_energy')
 - `method`: Electronic structure method ('casscf' or 'xmscaspt2')
 - `basis`: Basis set (e.g. 'cc-pvdz')

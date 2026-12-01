@@ -113,8 +113,8 @@ Key fields in the JSON config:
 - `basis`: Basis set (e.g. 'ano-rcc-vdzp')
 - `nact_elec`: Number of active electrons
 - `nact_orb`: Number of active orbitals
-- `ci_roots`: Number of CI roots per spin block
-- `ci_spin`: Spin quantum number (2S) per spin block
+- `ci_roots`: Number of CI roots per spin block (empty derives the tracked count; an explicit request may exceed it but must cover it)
+- `ci_spin`: Spin quantum number (2S) per spin block (empty follows the tracked spin groups)
 - `opt_state_i` / `opt_state_j`: Optimization target states (0-based) for geometry optimization
 - `opt_maxit`: Maximum SLAPAF relaxation iterations (also exported as MOLCAS_MAXITER)
 - `maxit_scf`: Maximum RASSCF CI iterations (first number of ITERATIONS, default 200)

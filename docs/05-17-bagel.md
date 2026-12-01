@@ -69,7 +69,7 @@ The keywords, default values, and short descriptions are listed below. A † mar
 | active | [] | Lists the active orbitals explicitly, 1-based as inputs spell them. An empty list takes them from nclosed and nact_orb. |
 | ci_roots | [1] | Sets the number of CI roots solved in the casscf block. The default [1] solves the lowest root. |
 | ci_spin | [0] | Sets 2S of the CI roots, 0 for a singlet and 2 for a triplet. The default [0] asks for singlet roots. |
-| nstate | 1 | Sets the number of electronic states requested. The deck carries no spin keyword, so every root comes from one manifold whatever the state labels say. |
+| nstate | 1 | Sets the number of electronic states in the calculation ladder written to the deck. It is independent of the length of state_spin (the declared ladder the framework extracts). The deck carries no spin keyword, so every root comes from one manifold whatever the state labels say. |
 | scf_converge | 1e-08 | Sets the CASSCF convergence threshold and the thresh of the smith CASPT2 block. The default is 1e-8. |
 | pt2_shift | 0.2 | Sets the XMS-CASPT2 level shift, written as shift in the smith block. The default is 0.2. |
 | maxit_scf | 500 | Sets maxiter of every CASSCF and CASPT2 block, including the smith sub-block. The default is 500 cycles. |
@@ -165,7 +165,7 @@ Full descriptions for all available keywords are summarized below.
 
 **ci_spin** - Sets 2S of the CI roots, 0 for a singlet and 2 for a triplet. The default [0] asks for singlet roots.
 
-**nstate** - Sets the number of electronic states requested. The deck carries no spin keyword, so every root comes from one manifold whatever the state labels say.
+**nstate** - Sets the number of electronic states in the calculation ladder written to the deck. It is independent of state_spin: state_spin is the declared ladder the framework follows and a reader reports, so a finished calculation may converge more roots than are extracted (for example nstate 7 with three declared states). The deck carries no spin keyword, so every root comes from one manifold whatever the state labels say.
 
 **scf_converge** - Sets the CASSCF convergence threshold and the thresh of the smith CASPT2 block. The default is 1e-8.
 

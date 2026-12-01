@@ -109,6 +109,19 @@ def _check_log_completion(log_path: str) -> None:
         )
 
 
+def _declared_states(config) -> int:
+    """Rows this skill reports to the framework.
+
+    `state_spin` is the declared ladder the framework follows; the
+    calculation ladder `nstate` only says how many roots the deck asked
+    the engine for.  A finished run may converge more roots than are
+    extracted, so the result arrays follow the declared rows.  A
+    standalone input that names no state list falls back on `nstate`.
+    """
+    spins = getattr(config, 'state_spin', None) or []
+    return len(spins) or int(getattr(config, 'nstate', 1) or 1)
+
+
 def parse_log(log_path: str, config) -> dict:
     """Parse BAGEL output files and extract all available results.
 
@@ -170,7 +183,10 @@ def parse_log(log_path: str, config) -> dict:
     # Parse energies from the log (primary source); ENERGY.out is a
     # shared file that can be overwritten by subsequent tasks and may
     # not exist for non-force profiles, so it only serves as a fallback.
+    # The parser reads the calculation ladder the deck declared; the
+    # result carries the declared rows only.
     energy = _parse_energy(config, workdir, log, config.method)
+    energy = np.asarray(energy, dtype=float)[:_declared_states(config)]
 
     # Parse gradients from FORCE_*.out
     gradient = _parse_gradients(config, workdir)
@@ -699,9 +715,9 @@ def _parse_gradients(config, workdir: str) -> np.ndarray:
     Returns
     -------
     np.ndarray
-        Gradient array of shape (nstate, natom, 3).
+        Gradient array of shape (declared states, natom, 3).
     """
-    nstate = config.nstate
+    nstate = _declared_states(config)
     natom = config.natom or 1
 
     gradient = []
@@ -1004,9 +1020,9 @@ def _select_state_dipoles(config, state_dipoles: dict) -> np.ndarray:
     Returns
     -------
     np.ndarray
-        Dipole array of shape (nstate, 3) in atomic units.
+        Dipole array of shape (declared states, 3) in atomic units.
     """
-    nstate = config.nstate
+    nstate = _declared_states(config)
 
     dipoles = []
     for i in range(nstate):

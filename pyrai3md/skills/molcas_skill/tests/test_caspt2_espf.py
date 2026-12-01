@@ -391,7 +391,7 @@ def test_a_deck_grouped_by_spin_still_returns_the_declared_row_order(
     declared = [[3, 4], [0, 1], [1, 2]]
     cfg = _config(method='casscf', profile='casscf_properties',
                   nstate=5, state_spin=[0, 0, 0, 2, 2], ci_roots=[3, 2],
-                  ci_spin=[0, 1], target_states=[0, 1, 2, 3, 4],
+                  ci_spin=[0, 2], target_states=[0, 1, 2, 3, 4],
                   jobtype='energy nac',
                   target_nac_pair=[list(pair) for pair in declared])
 

@@ -170,18 +170,26 @@ def verify_state_num(data: dict) -> dict:
     if len(state_spin) == 0:
         state_spin = [multiplicity - 1] * nstate
 
-    if len(state_spin) != nstate:
-        raise ValueError("nstate does not match the number of state spins.")
-
+    # `nstate` is the calculation ladder written to the BAGEL deck;
+    # `state_spin` is the declared ladder the framework follows and the
+    # reader reports (ci/spin in a framework run, the state list of a
+    # standalone input).  The two are separate declarations: a run may
+    # converge more roots than the framework extracts, so their lengths
+    # are not required to agree.  Only the declared ladder's first row is
+    # pinned to the system multiplicity.
     if state_spin[0] != multiplicity - 1:
         raise ValueError("The first state spin does not match the multiplicity of the system.")
+
+    # Rows this skill reports to the framework: the declared ladder, not
+    # the calculation ladder.
+    declared = len(state_spin)
 
     data['target_states'] = target_states
     data['target_nac_pair'] = valid_nac_pair
     data['state_spin'] = state_spin
-    data['energy'] = [0.0] * nstate
-    data['dipole'] = [[0.0, 0.0, 0.0]] * nstate
-    data['excitation'] = [0.0] * nstate
+    data['energy'] = [0.0] * declared
+    data['dipole'] = [[0.0, 0.0, 0.0]] * declared
+    data['excitation'] = [0.0] * declared
     # The transition pairs are declared upstream (`schema/normalize.py`) and
     # read through here: rebuilding them per skill is what produced the
     # self-pair row, and this skill's state-to-ground restriction is enforced
@@ -193,15 +201,17 @@ def verify_state_num(data: dict) -> dict:
     # A framework run declares the pairs (`schema/normalize.py`); a standalone
     # input that declares none gets the state-to-ground convention this
     # skill's reader can actually answer - and it starts at state 1, because
-    # the old `range(nstate)` opened with the self pair (0, 0).
+    # the old `range(nstate)` opened with the self pair (0, 0).  The ladder
+    # here is the declared one: the calculation's extra roots are not part of
+    # the states this skill reports.
     data['transition_pair'] = (declared_transition
-                              or [[0, i] for i in range(1, nstate)])
+                              or [[0, i] for i in range(1, declared)])
     # One placeholder row per declared transition pair: sizing these by
     # the state ladder promised a row for a pair nobody declared (#448).
     npair = len(data['transition_pair'])
     data['osc_strength'] = [0.0] * npair
     data['transition_dipole'] = [[0.0, 0.0, 0.0]] * npair
-    data['gradient'] = [[[0.0, 0.0, 0.0]]] * nstate
+    data['gradient'] = [[[0.0, 0.0, 0.0]]] * declared
 
     # Build NAC pair map from state_spin (same-spin pairs)
     nac_pair_map = build_nac_pair_map(state_spin)

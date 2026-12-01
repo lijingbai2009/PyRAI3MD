@@ -201,11 +201,26 @@ def verify_state_num(data: dict) -> dict:
         ntriplet = state_spin.count(2)
         data['nsing_root'] = max(nsinglet - 1, 0)
         data['ntrip_root'] = ntriplet
-        data['tddft_nroots'] = max(nsinglet - 1, ntriplet, 0)
+        required = max(nsinglet - 1, ntriplet, 0)
     else:
         data['nsing_root'] = max(nstate - 1, 0)
         data['ntrip_root'] = 0
-        data['tddft_nroots'] = max(nstate - 1, 0)
+        required = max(nstate - 1, 0)
+
+    # `tddft_nroots` is the engine request; `nstate`/`state_spin` are the
+    # ladder the framework follows. A finished single point may converge
+    # more roots than are extracted, so an explicit request is kept even
+    # when it exceeds `required`; zero means "not stated" and derives the
+    # tracked count. A request that falls short of the tracked ladder is
+    # refused: the engine would not produce a surface the framework reads.
+    requested = int(data.get('tddft_nroots') or 0)
+    if requested <= 0:
+        data['tddft_nroots'] = required
+    elif requested < required:
+        raise ValueError(
+            "tddft_nroots = %d requests fewer roots than the %d tracked "
+            "excited state(s) this run follows; the engine must cover every "
+            "tracked state." % (requested, required))
 
     data['target_states'] = target_states
     data['target_nac_pair'] = valid_nac_pair

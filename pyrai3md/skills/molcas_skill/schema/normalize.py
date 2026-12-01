@@ -501,29 +501,87 @@ def verify_state_spin(data: dict) -> dict:
     data['nac'] = [[[0.0, 0.0, 0.0]] * natom] * len(data['nac_pair_map'])
     data['soc'] = [[0.0]] * len(data['soc_pair_map'])
 
-    # Auto-distribute singlet/triplet CI parameters for SOC dual RASSCF
+    # Requested ladders. `ci_roots`/`ci_spin` (one block per spin group)
+    # and the SOC dual `singlet_*`/`triplet_*` pairs are what the engine
+    # is asked to converge; `state_spin` is the ladder the framework
+    # follows. An explicit request may exceed the tracked count - a
+    # finished single point may carry more roots than are extracted - but
+    # it may never fall short of it. Empty means "not stated", so
+    # normalization derives the tracked count as before.
     n_singlet = sum(1 for s in data['state_spin'] if s == 0)
     n_triplet = sum(1 for s in data['state_spin'] if s != 0)
-    data['singlet_ci_roots'] = [n_singlet] if n_singlet > 0 else DEFAULT['singlet_ci_roots']
-    data['singlet_ci_spin'] = [0] if n_singlet > 0 else []
-    data['triplet_ci_roots'] = [n_triplet] if n_triplet > 0 else DEFAULT['triplet_ci_roots']
-    data['triplet_ci_spin'] = [2] if n_triplet > 0 else []
+    data['singlet_ci_roots'], data['singlet_ci_spin'] = (
+        _manifold_request(data.get('singlet_ci_roots'),
+                          data.get('singlet_ci_spin'),
+                          n_singlet, 0, 'singlet_ci_roots'))
+    data['triplet_ci_roots'], data['triplet_ci_spin'] = (
+        _manifold_request(data.get('triplet_ci_roots'),
+                          data.get('triplet_ci_spin'),
+                          n_triplet, 2, 'triplet_ci_roots'))
 
     # Derive non-SOC ci_roots/ci_spin by grouping the sorted state_spin
     # by 2S value: the inverse of the framework ci/spin -> state_spin
     # expansion. build_rasscf reads these for normal (non-SOC) RASSCF.
-    ci_roots = []
-    ci_spin = []
+    groups = []
     for two_s in data['state_spin']:
-        if ci_spin and two_s == ci_spin[-1]:
-            ci_roots[-1] += 1
+        if groups and groups[-1][0] == two_s:
+            groups[-1][1] += 1
         else:
-            ci_spin.append(two_s)
-            ci_roots.append(1)
-    data['ci_roots'] = ci_roots
-    data['ci_spin'] = ci_spin
+            groups.append([two_s, 1])
+    roots = [int(value) for value in (data.get('ci_roots') or [])]
+    spins = [int(value) for value in (data.get('ci_spin') or [])]
+    if roots or spins:
+        _check_group_request(roots, spins, groups)
+        data['ci_roots'] = roots
+        data['ci_spin'] = spins
+    else:
+        data['ci_roots'] = [count for _two_s, count in groups]
+        data['ci_spin'] = [two_s for two_s, _count in groups]
 
     return data
+
+
+def _manifold_request(roots, spins, tracked, expected_spin, name):
+    """One spin manifold's requested count, at least the tracked one."""
+    roots = [int(value) for value in (roots or [])]
+    spins = [int(value) for value in (spins or [])]
+    if not roots and not spins:
+        return ([tracked], [expected_spin]) if tracked else ([], [])
+    if len(roots) != 1 or len(spins) != 1:
+        raise ValueError(
+            "%s: one spin manifold takes one root count and one spin, got "
+            "roots=%r spins=%r." % (name, roots, spins))
+    if spins[0] != expected_spin:
+        raise ValueError(
+            "%s: spin %d does not describe the 2S=%d manifold (%d tracked "
+            "state(s))." % (name, spins[0], expected_spin, tracked))
+    if roots[0] < tracked:
+        raise ValueError(
+            "%s = %d requests fewer roots than the %d tracked 2S=%d "
+            "state(s); the engine must cover every state the framework "
+            "follows." % (name, roots[0], tracked, expected_spin))
+    return roots, spins
+
+
+def _check_group_request(roots, spins, groups):
+    """Validate the per-spin-group request against the tracked ladder."""
+    if len(roots) != len(spins):
+        raise ValueError(
+            "ci_roots %r and ci_spin %r must name one root count per spin "
+            "group; they carry %d and %d entries."
+            % (roots, spins, len(roots), len(spins)))
+    expected = [two_s for two_s, _count in groups]
+    if spins != expected:
+        raise ValueError(
+            "ci_spin %r does not match the tracked spin groups %r; write one "
+            "CI block per tracked group, in the same order."
+            % (spins, expected))
+    for (two_s, count), requested in zip(groups, roots):
+        if requested < count:
+            raise ValueError(
+                "ci_roots %r requests %d root(s) for 2S=%d while the framework "
+                "follows %d; the engine must cover every tracked state."
+                % (roots, requested, two_s, count))
 
 
 def classify_declared_pairs(coupling, state_spin):

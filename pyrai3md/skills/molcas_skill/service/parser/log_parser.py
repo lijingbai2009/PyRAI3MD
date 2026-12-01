@@ -582,6 +582,15 @@ def parse_log(log_path: str, config, workflow=None) -> dict:
                 f'ci_spin {config.ci_spin}); a surface is missing and which one '
                 f'it is cannot be read from the blocks that did arrive'
             )
+        if len(casscf) > nstate:
+            # The run converged more roots than the framework follows (a
+            # finished single point may carry a larger ladder). Report the
+            # declared rows, as the CASPT2 branch already does, so the
+            # result axis stays the one the declaration fixed.
+            warnings_out.append(
+                'Molcas printed %d CASSCF energies for %d states; using the '
+                'first %d.' % (len(casscf), nstate, nstate))
+            energy = energy[:nstate]
     elif scf_energy is not None:
         energy = np.array([scf_energy])
         energy_source = 'scf'

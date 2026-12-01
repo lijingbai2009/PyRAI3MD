@@ -158,8 +158,11 @@ DEFAULT = {
     'ras3_orb': 0,
     'inactive_orb': 0,
     'active': [],
-    'ci_roots': [1],
-    'ci_spin': [0],
+    # Requested CI roots. Empty means "not stated": normalization derives
+    # the tracked count. An explicit value is the engine request and may
+    # exceed the tracked ladder; it may never fall short of it.
+    'ci_roots': [],
+    'ci_spin': [],
     'state_spin': [],
     # Electrostatic embedding (ESPF). Registered here so the classic
     # input carrier writes the two keywords into the skill section;
@@ -179,10 +182,10 @@ DEFAULT = {
     'caspt2_ipea_shift': None,
     'caspt2_real_shift': 0.0,
     'caspt2_imaginary_shift': DEFAULT_CONVERGENCE['caspt2_imaginary_shift'],
-    'singlet_ci_roots': [3],
-    'singlet_ci_spin': [0],
-    'triplet_ci_roots': [2],
-    'triplet_ci_spin': [2],
+    'singlet_ci_roots': [],
+    'singlet_ci_spin': [],
+    'triplet_ci_roots': [],
+    'triplet_ci_spin': [],
     'scf_converge': DEFAULT_CONVERGENCE['scf_energy'],
     'opt_converge': False,
     'opt_maxit': 100,

@@ -65,8 +65,8 @@ The keywords, default values, and short descriptions are listed below. A † mar
 | ras2_orb | 0 | Sets the size of the RAS2 subspace. Zero falls back to nact_orb, which is the plain CAS case. |
 | ras3_orb | 0 | Sets the size of the RAS3 subspace, the particles allowed into it. Zero leaves a plain CAS without RAS partitioning. |
 | active | [] | Lists the active orbitals explicitly, 1-based as the input spells them, and the skill writes them as ALTEr pairs. An empty list takes the orbitals… |
-| ci_roots | [1] | Sets the number of CI roots in each spin block, written as ROOT in the RASSCF block. One block is written per ci_spin entry, and the default [1]… |
-| ci_spin | [0] | Sets 2S of each spin block, written as Spin in the RASSCF block: 0 for a singlet, 2 for a triplet. The default [0] runs one singlet block. |
+| ci_roots | derived | Sets the number of CI roots in each spin block, written as ROOT in the RASSCF block. One block is written per ci_spin entry. Empty derives the tracked count; an explicit request may exceed it but must cover it. |
+| ci_spin | derived | Sets 2S of each spin block, written as Spin in the RASSCF block: 0 for a singlet, 2 for a triplet. Empty follows the tracked spin groups. |
 | state_spin | [] | Labels the spin of each requested state as 2S, 0 for a singlet and 2 for a triplet. It decides which state sits in which block and which pairs count… |
 | nstate | 1 | Sets the number of electronic states requested. It bounds the state ladder the framework builds and the roots the CI blocks must cover. |
 | xms | true | Legacy multistate switch for CASPT2: true, the default, resolves an empty caspt2_type to xms and false resolves it to ss. |
@@ -77,9 +77,9 @@ The keywords, default values, and short descriptions are listed below. A † mar
 | caspt2_ipea_shift | None | Sets the CASPT2 IPEA shift in Hartree. None leaves the OpenMolcas default of 0.25; 0.0 emits IPEA 0.0, the portable setting for analytic gradient and… |
 | caspt2_real_shift | 0 | Sets the CASPT2 real level shift in Hartree, written as REAL. The default 0.0 applies no shift. |
 | caspt2_imaginary_shift | 0.2 | Sets the CASPT2 imaginary level shift in Hartree, written as IMAG. The default is 0.2. |
-| singlet_ci_roots | [3] | Sets the number of roots of the singlet RASSCF block in a SOC run. The default [3] asks for three singlets. |
+| singlet_ci_roots | derived | Sets the number of roots of the singlet RASSCF block in a SOC run. Empty derives the tracked count; an explicit request may exceed it but must cover it. |
 | singlet_ci_spin | [0] | Sets 2S of the singlet block in a SOC run. The default [0] labels it a singlet. |
-| triplet_ci_roots | [2] | Sets the number of roots of the triplet RASSCF block in a SOC run. The default [2] asks for two triplets. |
+| triplet_ci_roots | derived | Sets the number of roots of the triplet RASSCF block in a SOC run. Empty derives the tracked count; an explicit request may exceed it but must cover it. |
 | triplet_ci_spin | [2] | Sets 2S of the triplet block in a SOC run. The default [2] labels it a triplet. |
 | embedding | none | Selects the ESPF embedding: none, charge for point charges or field for an electrostatic field with its gradients. The retired value potential is… |
 | read_charge | none | Selects the source of the embedding data: none reads the per-step point_charges and external_potential arrays, true reads &lt;project&gt;.charge, and any… |
@@ -173,9 +173,9 @@ Full descriptions for all available keywords are summarized below.
 
 **active** - Lists the active orbitals explicitly, 1-based as the input spells them, and the skill writes them as ALTEr pairs. An empty list takes the orbitals from inactive_orb, nact_orb and the RAS partition.
 
-**ci_roots** - Sets the number of CI roots in each spin block, written as ROOT in the RASSCF block. One block is written per ci_spin entry, and the default [1] solves the lowest root.
+**ci_roots** - Sets the number of CI roots in each spin block, written as ROOT in the RASSCF block. One block is written per ci_spin entry. Empty (the default) derives the count from the tracked state ladder; an explicit request is kept when it exceeds that ladder, because a finished single point may converge more roots than are extracted, and is refused when it falls short of it.
 
-**ci_spin** - Sets 2S of each spin block, written as Spin in the RASSCF block: 0 for a singlet, 2 for a triplet. The default [0] runs one singlet block.
+**ci_spin** - Sets 2S of each spin block, written as Spin in the RASSCF block: 0 for a singlet, 2 for a triplet. Empty (the default) follows the tracked spin groups; an explicit list must name the same groups, in the same order.
 
 **state_spin** - Labels the spin of each requested state as 2S, 0 for a singlet and 2 for a triplet. It decides which state sits in which block and which pairs count as same-spin for a NAC.
 
@@ -197,11 +197,11 @@ Full descriptions for all available keywords are summarized below.
 
 **caspt2_imaginary_shift** - Sets the CASPT2 imaginary level shift in Hartree, written as IMAG. The default is 0.2.
 
-**singlet_ci_roots** - Sets the number of roots of the singlet RASSCF block in a SOC run. The default [3] asks for three singlets.
+**singlet_ci_roots** - Sets the number of roots of the singlet RASSCF block in a SOC run. Empty derives the tracked singlet count; an explicit request may exceed it but must cover it. The default is empty.
 
 **singlet_ci_spin** - Sets 2S of the singlet block in a SOC run. The default [0] labels it a singlet.
 
-**triplet_ci_roots** - Sets the number of roots of the triplet RASSCF block in a SOC run. The default [2] asks for two triplets.
+**triplet_ci_roots** - Sets the number of roots of the triplet RASSCF block in a SOC run. Empty derives the tracked triplet count; an explicit request may exceed it but must cover it. The default is empty.
 
 **triplet_ci_spin** - Sets 2S of the triplet block in a SOC run. The default [2] labels it a triplet.
 
