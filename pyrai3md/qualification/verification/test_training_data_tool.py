@@ -101,7 +101,7 @@ class TestTrainingDataTool(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.tool._dataset_from_payload(payload)
 
-    def test_extract_passes_ncpu_to_the_read_flow(self):
+    def _extract_mock(self, argv):
         from unittest import mock
         text = '\n'.join((
             '&control', 'title t', 'jobtype read', 'theory xtb', '',
@@ -119,8 +119,18 @@ class TestTrainingDataTool(unittest.TestCase):
         with mock.patch('pyrai3md.pmd.run',
                         return_value=payload) as run_mock:
             with contextlib.redirect_stdout(io.StringIO()):
-                self.tool._extract('read.input', 'data.json', 3)
+                self.tool.main(argv)
+        return run_mock
+
+    def test_extract_passes_ncpu_to_the_read_flow(self):
+        run_mock = self._extract_mock(
+            ['extract', 'read.input', '-o', 'data.json', '-n', '3'])
         run_mock.assert_called_once_with('read.input', ncpu=3)
+
+    def test_extract_defaults_to_one_worker(self):
+        run_mock = self._extract_mock(
+            ['extract', 'read.input', '-o', 'data.json'])
+        run_mock.assert_called_once_with('read.input', ncpu=1)
 
     def test_legacy_json_is_read(self):
         legacy = {

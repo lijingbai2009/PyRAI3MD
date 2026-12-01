@@ -118,12 +118,12 @@ For a single-point directory the profile is derived from the labels
 
 ### 1.6 Parallel reading
 
-`extract` spreads the paths over a process pool (spawn context) and
+`extract` can spread the paths over a process pool (spawn context) and
 restores the input order when the frames come back, so the dataset keeps
-the order the `read` section lists. `-n N` sets the worker count; the
-default `0` uses one worker per path capped at the CPU count, and
-`-n 1` reads every path in this process. A failing path is carried back
-as data, so one broken directory does not hide the failures of the
+the order the `read` section lists. `-n N` sets the worker count and
+defaults to `1`, which reads every path in this process; a larger value
+parallelizes, capped at the number of paths. A failing path is carried
+back as data, so one broken directory does not hide the failures of the
 others; the run ends with one `read path failed` error listing them all.
 
 ### 1.7 Supported skills
@@ -228,6 +228,5 @@ per-frame vector, which is the canonical `(nframe, nsoc)` layout.
   not read; the analyzer reports it rather than mixing center frames.
 - No channel is invented: `cell`, `pbc` and `charge` are written only
   when a skill actually returns them.
-- `extract` reads the paths through a process pool; `-n` sets the
-  worker count (0, the default, is one per path capped at the CPU
-  count).
+- `extract` reads the paths serially by default; `-n` raises the
+  process-pool worker count (capped at the number of paths).

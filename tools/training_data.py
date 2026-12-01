@@ -48,10 +48,21 @@ from pyrai3md.training_data.dataset import _FRAME_FIELDS
 
 _LABELS = ('energy', 'gradient', 'nac', 'soc')
 
+_USAGE = """\
+usage:
+  python tools/training_data.py extract  read.yaml [-o data.json] [-n N]
+  python tools/training_data.py shuffle  data.json [-s 1234] [-g 200]
+  python tools/training_data.py split    data.json -p 200 [-r 0]
+  python tools/training_data.py merge    data.json data2.json [...]
+  python tools/training_data.py select   data.json --index 1-100,200
+  python tools/training_data.py describe data.json
+"""
+
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description='Extract and handle PyRAI3MD training data.')
+        description='Extract and handle PyRAI3MD training data.',
+        epilog=_USAGE, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='command', required=True)
 
     extract = sub.add_parser(
@@ -60,10 +71,9 @@ def main(argv=None):
                         'control.jobtype read and a read section')
     extract.add_argument('-o', '--output', default='data.json',
                          help='output JSON (default: data.json)')
-    extract.add_argument('-n', '--ncpu', type=int, default=0,
+    extract.add_argument('-n', '--ncpu', type=int, default=1,
                          help='worker processes for reading the paths '
-                              '(0: one per path, capped at the CPU count; '
-                              '1: read in this process; default: 0)')
+                              '(1: read in this process; default: 1)')
 
     shuffle = sub.add_parser('shuffle', help='shuffle the frames')
     shuffle.add_argument('data', help='training-data JSON')

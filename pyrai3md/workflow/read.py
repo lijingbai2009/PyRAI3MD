@@ -66,8 +66,7 @@ def read_calculations(state, ncpu=1):
     ncpu : int, optional
         Worker processes for reading the paths. One keeps the extraction
         in this process; larger values spread the paths over a process
-        pool, and 0 or less asks for one worker per path capped at the
-        CPU count. The pool is capped at the number of paths.
+        pool. The pool is capped at the number of paths.
 
     Returns
     -------
@@ -122,8 +121,6 @@ def read_calculations(state, ncpu=1):
         workers = int(ncpu)
     except (TypeError, ValueError):
         workers = 1
-    if workers <= 0:
-        workers = os.cpu_count() or 1
     workers = min(max(1, workers), len(paths))
 
     if workers > 1 and len(paths) > 1:
