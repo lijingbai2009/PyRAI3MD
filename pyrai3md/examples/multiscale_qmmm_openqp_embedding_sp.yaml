@@ -1,0 +1,47 @@
+# Multiscale composite test: QMMM (OpenQP MRSF high + LAMMPS low, periodic
+# water box), embedding=True, energy + gradient + SOC.
+# Topology: Dispatcher local / Workflow single / Calculator composite (3 tasks)
+# Run: pyrai3md multiscale_qmmm_openqp_embedding_sp.yaml
+#
+# The QM task receives the LAMMPS probe field as [qmmm] external_field V/E
+# rows.  OpenQP installs the ESPF hook on its reference SCF and routes the
+# gradient through the QM/MM driver; espf_<ladder>_<root> returns the
+# per-state ESPF charges used by the classical stage.  This file belongs to the
+# multiscale_test family (pmd_env.yaml); the switch is closed by default.
+
+control:
+  title: multiscale_qmmm_openqp_embedding_sp_example
+  jobtype: energy gradient soc
+  theory: [openqp, lammps]
+  multiscale_type: qmmm
+
+atoms: [O, H, H, O, H, H]
+coordinates:
+  - [1.000000000, 1.000000000, 1.000000000]
+  - [2.000000000, 1.000000000, 1.000000000]
+  - [1.000000000, 2.000000000, 1.000000000]
+  - [5.000000000, 5.000000000, 5.000000000]
+  - [6.000000000, 5.000000000, 5.000000000]
+  - [5.000000000, 6.000000000, 5.000000000]
+
+molecule:
+  charges: 0
+  multiplicity: 1
+  pbc: [0, 0, 0]
+  ci: "2 1"
+  spin: "0 1"
+  coupling: "1 2, 2 3, 1 3"
+  highlevel: [1, 2, 3]
+  q_qm: [-0.83, 0.415, 0.415]
+  embedding: true
+
+openqp:
+  method: mrsf
+  basis: sto-3g
+  functional: bhhlyp
+
+lammps:
+  method: ff
+  lammps_project: qmmm_cluster_test
+  lammps_shake: 0
+  python_enabled: true

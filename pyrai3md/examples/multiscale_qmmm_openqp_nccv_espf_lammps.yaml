@@ -1,0 +1,48 @@
+# Multiscale test: nc-CV-MRSF QMMM with OpenQP high + LAMMPS low, ESPF field.
+# Topology: Dispatcher local / Workflow single / Calculator composite (3 tasks)
+# Run: pyrai3md multiscale_qmmm_openqp_nccv_espf_lammps.yaml
+#
+# OpenQP consumes the LAMMPS field as [qmmm] external_field, runs the
+# all-in-one S/T/Q response (energy/gradient/SOC/SSC) and writes
+# espf_<ladder>_<root> charges for the classical stage.  This is the
+# framework-level multiscale example; the standalone skill checks live in
+# skills/openqp_skill/tests.
+
+control:
+  title: multiscale_qmmm_openqp_nccv_espf_lammps_example
+  jobtype: energy gradient soc ssc
+  theory: [openqp, lammps]
+  multiscale_type: qmmm
+
+atoms: [O, H, H, O, H, H]
+coordinates:
+  - [1.000000000, 1.000000000, 1.000000000]
+  - [2.000000000, 1.000000000, 1.000000000]
+  - [1.000000000, 2.000000000, 1.000000000]
+  - [5.000000000, 5.000000000, 5.000000000]
+  - [6.000000000, 5.000000000, 5.000000000]
+  - [5.000000000, 6.000000000, 5.000000000]
+
+molecule:
+  charges: 0
+  multiplicity: 1
+  pbc: [0, 0, 0]
+  ci: "2 2 1"
+  spin: "0 1 2"
+  coupling: "1 3, 1 5"
+  highlevel: [1, 2, 3]
+  q_qm: [-0.83, 0.415, 0.415]
+  embedding: true
+
+openqp:
+  method: mrsf
+  basis: 6-31g
+  functional: bhhlyp
+  nccv: true
+  target_states: [0, 2, 4]
+
+lammps:
+  method: ff
+  lammps_project: qmmm_cluster_test
+  lammps_shake: 0
+  python_enabled: true

@@ -78,9 +78,9 @@ class TestMultiscaleExamples(unittest.TestCase):
         # Family membership is the prefix the switch table declares, so
         # the criterion and the planner cannot disagree about it.
         stems = family_members(EXAMPLE_FAMILIES['multiscale_test'])
-        # 37 after the ONIOM true-embedding set (ten cases: base, algorithm
-        # and the two periodic legs), on top of the 27 that #449 left.
-        self.assertEqual(len(stems), 37)
+        # 44 after the nc-CV multiscale set (#495: QMMM-ESPF+LAMMPS and the two
+        # ONIOM2 embedding cases), on top of the 41 that the OpenQP set left.
+        self.assertEqual(len(stems), 44)
         for stem in stems:
             self.assertNotIn(stem, POSTPONED_EXAMPLES, stem)
             self.assertTrue(stem.startswith('multiscale_oniom')

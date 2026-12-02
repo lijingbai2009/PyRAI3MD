@@ -9,11 +9,11 @@ the `openqp` CLI and fixed-name text files.
 
 ## Setup Requirements
 
-- OpenQP installed: the `openqp` command must be available in PATH
-  (provided by a proper OpenQP installation). Optionally set
-  `openqp_path` to the installation root; it is exported as the
-  `OPENQP_ROOT` environment variable in the run script, and
-  `$OPENQP_ROOT/lib` is prepended to `LD_LIBRARY_PATH`.
+- OpenQP installed: the `openqp` command must be available in PATH.
+  The current package resolves `liboqp` from the active interpreter's
+  site-packages, so no `OPENQP_ROOT` is exported and no separate
+  install-root setting is needed. Dependency library exports (MKL,
+  GCC, MPI, ...) stay in the skill `shell` block.
 - `use_mpi: true` additionally requires an MPI launcher (`mpirun` in PATH or a
   custom `mpi_command`).
 
@@ -26,6 +26,8 @@ the `openqp` CLI and fixed-name text files.
 | mrsf_nac | nonadiabatic_coupling | nac |
 | mrsf_soc | soc_coupling | soc |
 | mrsf_soc_gradient | soc_coupling | data |
+| mrsf_ssc | ssc_coupling | ssc |
+| mrsf_all_in_one | soc_coupling | data (prop for dcm) |
 | hf_geometry_optimization / tddft_geometry_optimization / mrsf_geometry_optimization | geometry_optimization | optimize |
 | tddft_nonadiabatic_dynamics / mrsf_nonadiabatic_dynamics | nonadiabatic_dynamics | data (ktdc) / prop (dcm) |
 | hf_frequency / tddft_frequency / mrsf_frequency | vibrational_frequency | hess |
@@ -41,6 +43,7 @@ Method mapping to OpenQP input:
 - `hf`   -> `[input]method=hf`
 - `tddft`-> `[input]method=tdhf` + `[tdhf]type=tda/rpa` (default tda) + `functional`
 - `mrsf` -> `[input]method=tdhf` + `[tdhf]type=mrsf` + `[scf]type=rohf, multiplicity=3`
+- `nccv=true` -> `[tdhf]type=nc-cv-mrsf` on every response driver (energy/grad/optimize/SOC/SSC/prop/data); the current OpenQP branch enables the full nc-CV kernel set there. No separate nc/cv keys.
 
 ### Spin-orbit coupling (OpenQP 1.3)
 
@@ -58,19 +61,66 @@ anything outside it instead of letting the job die remotely:
 - both ladders are addressed by their own selectors, `[properties]grad_s` and
   `grad_t`. The legacy combined `grad` is refused, because one index cannot
   say which ladder it counts;
-- **no NAC of any flavour can join a spin-orbit run.** The analytic vector
-  route answers the singlet fold only, and the numerical route would run one
-  3N displacement sweep per ladder into scratch with no ladder slot. A
-  `nac_type=nac` request alongside SOC is refused by name;
+- NAC **vectors** cannot share SOC/SSC: OpenQP refuses `properties.nac=nac`
+  whenever SOC/SSC is on (the analytic route is singlet-only).  The prop/data
+  all-in-one path can carry `nacme` (`nac_type=dcm`) instead, when previous
+  step geometry is available; otherwise drop one of the two couplings.
+- nc-CV NAC (`nccv=true`) uses the numerical overlap route and omits the
+  c-cv contribution (OpenQP warns); treat that coupling as approximate.
 - the two-electron mean-field term (`soc_2e`, OpenQP's default 1) is not
   available with spherical-harmonic functions, so a spin-orbit deck pins
   `ispher=false`.
 
-`runtype=prop` is not the profile for "gradients plus couplings": its driver
-opens every run by loading the previous step's checkpoint, and standalone it
-stops with "molecule loads previous step data cannot find [guess]file2 or
-[input]system2" (measured). It remains reachable only through the
-`nac_type=dcm` dynamics path, which writes the step before it.
+`runtype=prop/data` is the all-in-one path: it writes `[input]system2` for
+NACME (previous geometry) and can carry energies, gradients, NAC, SOC and
+SSC in one run.  `runtype=prop` is the continuous-NAMD route; `runtype=data`
+is the independent numerical-NAC or kTDC route.  Every deck also writes
+`[input]result_format=json`, which is what keeps the orbital-continuation
+`<project>.json` and the RESP readback working on the current OpenQP branch
+(its default is `npz`).
+
+The `prop/data` flow derives its ladders from `nstate_s/t/q`, `grad_s/t/q`
+and `soc`/`ssc` (not from `[tdhf] multiplicity`, which only names the ladder
+owning the unlabelled result).  Each requested ladder is solved and
+differentiated in turn: S/T/Q gradients are all written as
+`grad_<ladder>_<root>`, with `energies_<ladder>` for the ladder spectrum.
+A QM/MM run shares one embedded reference SCF and writes one
+`espf_<ladder>_<root>` charge file per differentiated state.  The skill
+reads the standard `energies_*`/`grad_*` files for the surfaces and the
+`espf_*` files for the charges; it does not read a `qmmm.json`.  Gas-phase
+and QM/MM both differentiate every requested ladder; `export=true` writes
+only the roots that were actually differentiated.
+
+A standalone QM/MM energy or gradient is the unlabelled exception: OpenQP
+writes its embedded ground-state charges as `espf_0`, and the skill maps
+them to `computed_charges[0]`.  All three QM/MM paths (standalone energy,
+standalone gradient, prop/data) are espf-only; OpenQP no longer writes a
+`qmmm.json` anywhere.
+
+nc-CV NAC (`nccv=true`) is answered by the numerical-overlap route: OpenQP
+rewrites the request to NACME, warns that the c-cv contribution is absent,
+and writes `nacme`/`dcme`; the skill returns those matrices (the `nac`
+vector stays empty).  A single `nac` request with nccv=true is routed to the
+all-in-one data path so it can use that route.
+
+### SSC, all-in-one and QM/MM embedding
+
+- `mrsf_ssc` (runtype=ssc) is the standalone SOC+SSC state-interaction entry
+  point; it computes no derivatives.  `sscme` (ns*nq*5) is collapsed to one
+  value per declared S-Q pair and returned as `ssc`.
+- `mrsf_all_in_one` (runtype=data, or prop for `nac_type=dcm`) writes
+  `[properties] ssc=true`, `nac=nacme` for `nac_type=dcm`, `soc=true` and
+  the per-ladder gradient selectors.  `nac=nac` is refused together with
+  SOC/SSC; request NAC vectors without coupling instead.  Response methods treat `grad=[0]` as a sentinel;
+  HF/DFT keep `grad=0` as the real ground-state gradient.
+- `nstate_q` sizes the quintet ladder; an SSC request accepts `state_spin=4`
+  rows.  T-Q/Q-Q per-pair results are not returned yet.
+- QMMM/ONIOM: the framework hands `external_potential` (V/E field) or
+  `point_charges`; the skill writes `[qmmm]external_field` JSON (field or
+  charge rows) and `qmmm_flag=true`.  `espf_<ladder>_<root>` supplies the
+  per-state ESPF charges for the classical stage.  `charge_fit='resp'`
+  requests `scf_prop=resp`; RESP is a post-embedding charge fit, never the
+  embedding source.  NACME's overlap remains gas-phase in this branch.
 
 State list convention for a two-manifold run: `state_spin` is sorted, so
 singlets come first and triplets follow, `[tdhf]nstate_s` / `nstate_t` size
@@ -133,11 +183,13 @@ Key calculation fields (see `schema/config.py` for the full list):
 - `td_maxit`, `td_converge`, `nstate`, `target_states`
 - Spin-orbit run controls: `dosoc` (the framework `&md` spelling; the
   `soc` jobtype token resolves it for a single point), `nstate_s` /
-  `nstate_t` (ladder sizes, 0 = derive from the declared states),
-  `grad_s` / `grad_t` (explicit per-ladder gradient roots; empty means
-  derive from `target_states` each step), `soc_2e` (1 = include the
-  two-electron mean-field term, 0 = one-electron only; unset keeps
-  OpenQP's default), `scal_rel`, `scf_converger` (accepted as
+  `nstate_t` / `nstate_q` (ladder sizes, 0 = derive from the declared
+  states), `grad_s` / `grad_t` / `grad_q` (explicit per-ladder gradient
+  roots; empty means derive from `target_states` each step), `soc_2e`
+  (1 = include the two-electron mean-field term, 0 = one-electron only;
+  unset keeps OpenQP's default), `scal_rel` (0 none, 1 DKH1, 2 DKH2,
+  3 X2C; >0 disables analytic gradients/NAC), `nccv` (nc-CV-MRSF),
+  `charge_fit` (`espf` or `resp`), `scf_converger` (accepted as
   `converger_type`, OpenQP's own spelling) and `escalation` (a
   comma-separated fallback ladder; leave unset to keep OpenQP's
   `diis -> soscf -> trah`, since naming one stage replaces the chain).
@@ -188,9 +240,7 @@ default).
 
 Environment fields:
 
-- `openqp_path` (exported as `OPENQP_ROOT` in the run script; its
-  `lib` directory is prepended to `LD_LIBRARY_PATH`),
-  `openqp_project` (default OQP; fixes all file names)
+- `openqp_project` (default OQP; fixes all file names)
 - `use_mpi` (default false), `openqp_nproc`, `mpi_command`
 - `thread` (OpenMP threads via OMP_NUM_THREADS; `openqp_thread` in the
   framework spelling), `keep_tmp`
@@ -228,8 +278,11 @@ an orbital json (or use ktdc, which needs no orbital continuation).
 
 ## Result Reading (export mechanism)
 
-All profiles set `[properties]export=true` with an empty title, so OpenQP
-dumps results into fixed-name text files in the calcdir:
+All profiles except frequency set `[properties]export=true` with an empty
+title, so OpenQP dumps results into fixed-name text files in the calcdir.
+Frequency profiles set `export=false` because OpenQP's IR/Raman intensity
+child runs with `log=/dev/null`; its Hessian/frequency block is read from
+`<project>.json` instead.
 
 - `energies` — state energies (one per line)
 - `grad_<i>` — gradient of state index i (hf ground state = `grad_0`,
@@ -238,7 +291,9 @@ dumps results into fixed-name text files in the calcdir:
 - `nac_<i>_<j>` — NAC vector for a single 1-based state pair
   (`nac_type=nac`, runtype=nac)
 - `opt.xyz`, `opt_status.txt` — optimized geometry and iteration table
-- `$OPENQP_PROJECT.hess.json` — hessian, frequencies, normal modes
+- `$OPENQP_PROJECT.json` — hessian (`hess`), frequencies and normal modes
+  (`frequency_modes`) for a frequency run; the older `$OPENQP_PROJECT.hess.json`
+  sidecar is read as a fallback
 - `socme` — spin-orbit table: one row per (singlet, triplet, Ms) with
   `S_index T_index Ms Re Im Absolute`, indices counting **from 0 within each
   ladder**, Ms over -1/0/+1, values in cm-1 (the header names the unit). The

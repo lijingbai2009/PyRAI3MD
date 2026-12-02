@@ -18,7 +18,6 @@ This module provides environment validation for OpenQP execution.
 
 """
 
-import os
 import shutil
 
 
@@ -26,10 +25,9 @@ def validate_environment(config):
     """Check that the OpenQP installation is accessible.
 
     The 'openqp' command must be available in PATH (provided by a
-    proper OpenQP installation). When openqp_path is set, it is only
-    used to export OPENQP_ROOT in the run script; its directory must
-    exist. In MPI mode (use_mpi=True) an MPI launcher must also be
-    available.
+    proper OpenQP installation). It resolves liboqp from the active
+    interpreter's site-packages, so no install-root variable is needed.
+    In MPI mode (use_mpi=True) an MPI launcher must also be available.
 
     Parameters
     ----------
@@ -42,11 +40,6 @@ def validate_environment(config):
         If the openqp executable (or the MPI launcher) cannot
         be found.
     """
-    openqp_path = config.openqp_path
-    if openqp_path and not os.path.isdir(openqp_path):
-        raise RuntimeError(
-            f'openqp_path directory does not exist: {openqp_path}'
-        )
     if shutil.which('openqp') is None:
         raise RuntimeError(
             'openqp executable not found in PATH. '

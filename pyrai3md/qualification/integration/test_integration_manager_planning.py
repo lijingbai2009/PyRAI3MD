@@ -545,7 +545,7 @@ class TestExampleSkillEnvInjection(unittest.TestCase):
         path = self._write_config(config)
         skills = {
             'openqp_skill': {
-                'openqp_path': '/opt/openqp', 'openqp_nproc': 2,
+                'openqp_project': 'OPENQP', 'openqp_nproc': 2,
                 'execution_mode': 'local', 'keep_tmp': 1, 'test': False,
             },
             'xtb_skill': {
@@ -556,7 +556,7 @@ class TestExampleSkillEnvInjection(unittest.TestCase):
         out = self._read(path)
         oq = out['skill_sections']['openqp']
         xt = out['skill_sections']['xtb']
-        self.assertEqual(oq['openqp_path'], '/opt/openqp')
+        self.assertEqual(oq['openqp_project'], 'OPENQP')
         self.assertEqual(oq['openqp_nproc'], 2)
         self.assertEqual(oq['execution_mode'], 'local')
         self.assertEqual(oq['keep_tmp'], 1)
@@ -567,7 +567,7 @@ class TestExampleSkillEnvInjection(unittest.TestCase):
         self.assertNotIn('test', oq)
         self.assertNotIn('test', xt)
         # One skill's settings never leak into the other's block.
-        self.assertNotIn('openqp_path', xt)
+        self.assertNotIn('openqp_project', xt)
 
     def test_single_skill_injects_flat(self):
         config = {'theory': ['pyscf'], 'skill_name': 'pyscf_skill',

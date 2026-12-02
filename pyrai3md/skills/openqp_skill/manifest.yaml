@@ -17,6 +17,7 @@ capabilities:
 - gradient
 - nonadiabatic_coupling
 - soc_coupling
+- ssc_coupling
 - geometry_optimization
 - nonadiabatic_dynamics
 - vibrational_frequency
@@ -64,6 +65,18 @@ control_parameters:
   nstate_t:
     type: int
     default: 0
+  nstate_q:
+    type: int
+    default: 0
+  nccv:
+    type: bool
+    default: false
+  scal_rel:
+    type: int
+    default: 0
+  charge_fit:
+    type: str
+    default: espf
   scf_maxit:
     type: int
     default: 100
@@ -231,6 +244,26 @@ profiles:
     - tdhf
     - properties
   mrsf_soc_gradient:
+    capability: soc_coupling
+    method: mrsf
+    runtype: data
+    sections:
+    - input
+    - guess
+    - scf
+    - tdhf
+    - properties
+  mrsf_ssc:
+    capability: ssc_coupling
+    method: mrsf
+    runtype: ssc
+    sections:
+    - input
+    - guess
+    - scf
+    - tdhf
+    - properties
+  mrsf_all_in_one:
     capability: soc_coupling
     method: mrsf
     runtype: data

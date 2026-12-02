@@ -39,10 +39,11 @@ for nacme (nac_type=dcm, runtype=prop) calculations.
 # input_extra_line carries the spin-orbit switches (ispher=false and
 # soc_2e), empty on every other run so an unchanged deck stays unchanged.
 INPUT_TEMPLATE = """[input]
-system={system}
+system={system}{system2_block}
 charge={charge}
 method={method}
 runtype={runtype}
+result_format=json
 basis={basis}{functional_line}{input_extra_line}"""
 
 # [guess] section: save_mol is always on so that every calculation
@@ -89,7 +90,7 @@ conv={td_converge}{multiplicity_line}{ladder_line}"""
 # coupling; the nac line selects nacme (dcm) or nac (vector) on the
 # runtype=prop and runtype=data paths, and runtype=nac ignores it.
 PROPERTIES_TEMPLATE = """[properties]
-export=true
+export={export_line}
 title=
 {selector_lines}"""
 
@@ -125,3 +126,12 @@ istate={istate}"""
 HESS_TEMPLATE = """[hess]
 state={state}
 dx={dx}"""
+
+# [qmmm] section: an external MM engine supplies either point charges or the
+# potential/field at the QM atoms.  OpenQP installs the ESPF hook on the
+# reference SCF and (for prop/data) routes the gradient through the QM/MM
+# driver.
+QMMM_TEMPLATE = """[qmmm]
+external_field={external_field}
+embedding={embedding}
+cutoff=NoCutoff"""

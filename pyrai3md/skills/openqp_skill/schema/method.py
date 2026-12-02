@@ -52,6 +52,7 @@ AVAILABLE_METHOD = {
         'gradient': True,
         'nac': True,
         'soc': True,
+        'ssc': True,
         'geometry_optimization': True,
         'nonadiabatic_dynamics': True,
         'frequency': True,
@@ -76,6 +77,8 @@ PROFILE_METHOD_MAP = {
     'mrsf_nac': 'mrsf',
     'mrsf_soc': 'mrsf',
     'mrsf_soc_gradient': 'mrsf',
+    'mrsf_ssc': 'mrsf',
+    'mrsf_all_in_one': 'mrsf',
     'mrsf_geometry_optimization': 'mrsf',
     'mrsf_nonadiabatic_dynamics': 'mrsf',
     'mrsf_frequency': 'mrsf',
@@ -118,6 +121,8 @@ PROFILE_RUNTYPE_MAP = {
     'mrsf_nac': 'nac',
     'mrsf_soc': 'soc',
     'mrsf_soc_gradient': 'data',
+    'mrsf_ssc': 'ssc',
+    'mrsf_all_in_one': 'data',
     'mrsf_geometry_optimization': 'optimize',
     'mrsf_nonadiabatic_dynamics': 'data',
     'mrsf_frequency': 'hess',
@@ -142,6 +147,8 @@ PROFILE_SECTION_MAP = {
     # NAC flavour alongside SOC, so there is nothing for it to carry.
     'mrsf_soc': ['input', 'guess', 'scf', 'tdhf', 'properties'],
     'mrsf_soc_gradient': ['input', 'guess', 'scf', 'tdhf', 'properties'],
+    'mrsf_ssc': ['input', 'guess', 'scf', 'tdhf', 'properties'],
+    'mrsf_all_in_one': ['input', 'guess', 'scf', 'tdhf', 'properties'],
     'mrsf_geometry_optimization': ['input', 'guess', 'scf', 'tdhf', 'properties', 'optimize'],
     'mrsf_nonadiabatic_dynamics': ['input', 'guess', 'scf', 'tdhf', 'properties'],
     'mrsf_frequency': ['input', 'guess', 'scf', 'tdhf', 'properties', 'hess'],
@@ -169,6 +176,21 @@ SOC_PROFILES = [
     'mrsf_soc_gradient',
     'mrsf_nonadiabatic_dynamics',
 ]
+
+SSC_PROFILES = [
+    'mrsf_ssc',
+]
+
+ALL_IN_ONE_PROFILES = [
+    'mrsf_all_in_one',
+]
+
+# Explicit task a profile answers, used by validation instead of parsing the
+# profile suffix (mrsf_all_in_one is a combination, not a method capability).
+PROFILE_TASK_MAP = {
+    'mrsf_ssc': 'ssc',
+    'mrsf_all_in_one': 'soc',
+}
 
 # Mapping from multi-token jobtype string to profile task suffix.
 # Used by resolve_profile to derive the profile from method + jobtype
@@ -220,6 +242,46 @@ def canonical_jobtype(jobtype):
                             if token}))
 
 
+def _resolve_suffix(tokens):
+    """Map a canonical token set to a profile suffix.
+
+    Covers the free combinations of energy/gradient/nac/soc/ssc without
+    enumerating every subset: a standalone coupling keeps its single-run
+    driver, while a combination uses the all-in-one data/prop path.
+    """
+    tokens = set(tokens)
+    if not tokens:
+        return '_energy'
+    if 'frequency' in tokens:
+        return '_frequency'
+    if 'optimize' in tokens:
+        return '_geometry_optimization'
+    if 'nonadiabatic_dynamics' in tokens or 'md' in tokens:
+        return '_nonadiabatic_dynamics'
+    if 'ssc' in tokens:
+        # ssc alone, or soc+ssc without derivatives, is the SI driver.
+        if tokens <= {'energy', 'soc', 'ssc'}:
+            return '_ssc'
+        return '_all_in_one'
+    if 'soc' in tokens:
+        if 'nac' in tokens:
+            return '_all_in_one'
+        if 'gradient' in tokens:
+            return '_soc_gradient'
+        return '_soc'
+    if 'nac' in tokens:
+        # NAC alone is the dedicated vector driver; a gradient alongside it
+        # is a combined request answered by the all-in-one path.
+        if 'gradient' in tokens:
+            return '_all_in_one'
+        return '_nac'
+    if 'gradient' in tokens:
+        return '_gradient'
+    if 'energy' in tokens:
+        return '_energy'
+    return None
+
+
 def resolve_profile(method, jobtype):
     """Derive the profile from method and jobtype.
 
@@ -256,7 +318,9 @@ def resolve_profile(method, jobtype):
             f"Cannot resolve profile: unknown method '{method}'"
         )
 
-    suffix = _JOBBERTYPE_SUFFIX_MAP.get(jobtype)
+    suffix = _resolve_suffix(jobtype.split())
+    if suffix is None:
+        suffix = _JOBBERTYPE_SUFFIX_MAP.get(jobtype)
     if suffix is None:
         raise ValueError(
             f"Cannot resolve profile for jobtype '{jobtype}'. "

@@ -35,6 +35,7 @@ file management is needed).
 
 """
 
+import json
 import os
 import shutil
 
@@ -42,7 +43,7 @@ from pydantic import BaseModel
 
 from .schema.adapter import build_config, read_json
 from .schema.normalize import normalize
-from .schema.validate import soc_is_requested, validate
+from .schema.validate import soc_is_requested, ssc_is_requested, validate
 from .schema.method import resolve_profile
 from .service.workflow import compile_workflow
 from .service.builder import write_input_file, write_xyz_file
@@ -54,6 +55,10 @@ from .service.utils import build_calcdir, flatten_extended_config
 
 class OpenQPBackend:
     """Main backend class for OpenQP calculations.
+
+    The framework may hand an external environment field (QMMM) or point
+    charges (ONIOM); both are written as the [qmmm] external_field JSON and
+    consumed by OpenQP's ESPF embedding hook.
 
     Initializes once, then serves lightweight calculate() calls.
     The calculation directory is determined at initialization and
@@ -81,6 +86,8 @@ class OpenQPBackend:
         directory name; empty string falls back to the standalone
         tmp_OPENQP naming.
     """
+
+    supports_external_potential = True
 
     def __init__(self, config, calcdir=None, execution_id=''):
 
@@ -151,10 +158,14 @@ class OpenQPBackend:
         # explicit grad_t list select the two-manifold spin-orbit path)
         profile = self.config.calculation.profile
         nac_type = self.config.calculation.nac_type
+        jobtype = set(str(self.config.calculation.jobtype or '').lower().split())
         self.workflow = compile_workflow(
             profile,
             nac_type=nac_type,
             is_soc=soc_is_requested(self.config.calculation),
+            is_ssc=ssc_is_requested(self.config.calculation),
+            has_grad='gradient' in jobtype,
+            has_nac='nac' in jobtype,
             has_grad_t=bool(self.config.calculation.grad_t),
         )
 
@@ -210,8 +221,77 @@ class OpenQPBackend:
         except OSError:
             pass
 
+    def _read_previous_xyz(self, calcdir):
+        """Read the previous step's geometry before this step overwrites it."""
+        path = os.path.join(calcdir, f'{self.config.project}.xyz')
+        if not os.path.exists(path):
+            return []
+        try:
+            with open(path, 'r') as handle:
+                lines = handle.read().splitlines()
+            natom = int(lines[0].split()[0])
+        except (OSError, ValueError, IndexError):
+            return []
+        coordinates = []
+        for line in lines[2:2 + natom]:
+            parts = line.split()
+            if len(parts) >= 4:
+                try:
+                    coordinates.append(
+                        [float(parts[1]), float(parts[2]), float(parts[3])])
+                except ValueError:
+                    pass
+        if len(coordinates) != len(self.config.system.atoms):
+            return []
+        return coordinates
+
+    def _write_external_field(self, calcdir, external_potential=None):
+        """Write the [qmmm] external_field JSON for a QMMM/ONIOM environment.
+
+        A field (V/E, QMMM) wins over point charges (ONIOM) when both are
+        supplied.  The file is representation-only; OpenQP evaluates or
+        consumes it through the shared ESPF driver.
+        """
+        project = self.config.project
+        potential = (external_potential
+                     if external_potential is not None
+                     else self.config.system.external_potential)
+        charges = self.config.system.point_charges
+        field_path = ''
+        if potential is not None and len(potential) > 0:
+            rows = [[float(value) for value in row] for row in potential]
+            payload = {
+                'type': 'field',
+                'field': rows,
+                'units': {'potential': 'hartree',
+                          'field': 'hartree/bohr'},
+            }
+            name = f'{project}.field.json'
+            with open(os.path.join(calcdir, name), 'w') as handle:
+                json.dump(payload, handle)
+            field_path = name
+            self.config.system.embedding = 'espf'
+        elif charges is not None and len(charges) > 0:
+            rows = []
+            for row in charges:
+                if len(row) < 4:
+                    continue
+                q, x, y, z = row[0], row[1], row[2], row[3]
+                rows.append([float(x), float(y), float(z), float(q)])
+            payload = {
+                'type': 'charge',
+                'charge': rows,
+                'units': {'positions': 'angstrom', 'charge': 'e'},
+            }
+            name = f'{project}.point.json'
+            with open(os.path.join(calcdir, name), 'w') as handle:
+                json.dump(payload, handle)
+            field_path = name
+            self.config.system.embedding = 'electrostatic'
+        self.config.system.external_field_file = field_path
+
     def calculate(self, atoms, coordinates, point_charges=None,
-                  target_states=None, cell=None):
+                  target_states=None, cell=None, external_potential=None):
         """Execute a lightweight calculation step.
 
         Only updates dynamic information (geometry, charges, target
@@ -256,6 +336,17 @@ class OpenQPBackend:
 
         # Create calculation directory
         os.makedirs(calcdir, exist_ok=True)
+
+        # NACME continues from the previous step's geometry; keep the last
+        # xyz before this step overwrites it.  A first step has no previous
+        # file and the builder falls back to the current geometry.
+        previous = self._read_previous_xyz(calcdir)
+        if previous:
+            self.config.system.system2 = previous
+
+        # External MM environment: a field (QMMM) wins over point charges
+        # (ONIOM) when both are present.
+        self._write_external_field(calcdir, external_potential)
 
         # Write xyz file (coordinates referenced by $OPENQP_PROJECT.xyz)
         write_xyz_file(self.config, calcdir)

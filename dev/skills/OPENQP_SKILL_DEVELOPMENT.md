@@ -2,6 +2,16 @@
 
 Last updated: 2026-10-27 19:02 (#427 按用户裁定把 nproc 并入 openqp_nproc：Environment 不再有 nproc 字段，裸名经 RETIRED_RESOURCES 按名拒绝；run_templates 的 mpirun -n 与 slurm --ntasks、validate 的 use_mpi 检查都改读 openqp_nproc；manifest 的 control_parameters 与 resources.ranks.keyword 同步改名，框架侧资源声明闸允许 ranks 由技能用自己的前缀名声明。本轮校订 3.1 的 mpi_command 行、3.2 的 openqp_nproc/mpi_command/hess_thread 行、6 与 6a，其余小节沿上次口径未重新校订。此前 2026-10-27 17:40 (#426 按用户裁定收口数值差分的并行度口径：删除 hess_thread/nac_thread 两个键（它们写的 [hess]nproc/[nac]nproc 只在非 MPI 分支被读），rank 数与 OMP 线程分别由 nproc/openqp_nproc 与 thread/openqp_thread 决定且都不进 inp；6a 改写为两键一表，3.2 的两行改为退役说明，4 的 [nac] 行去掉 nproc，mrsf_nac 用例删掉 nac_thread，adapter 的 RETIRED_RESOURCES 按名拒绝两个旧键。此前 2026-10-27 17:25 (新增 6a 说明数值 Hessian/NAC 差分池的并行度由谁决定：MPI 下 rank 即 worker、`[hess]nproc`/`[nac]nproc` 只约束非 MPI 线程池、rank 数没有输入关键词只由启动器决定；3.2 的 hess_thread/nac_thread 两行同改为点明只在非 MPI 路径生效。本轮只改这两处，其余小节未重新校订。此前 2026-10-23 07:40 (OpenQP 1.3 spin-orbit support: section 1.3 is rewritten from 'No SOC Support' to what the engine answers and refuses, with a new 1.3a for the `socme` table; 1.5/1.6 report the ladder-labelled export names, the per-ladder index arithmetic and the conditional triplet-row rule; 2.1 lists 17 profiles; 3.2 registers dosoc/nstate_s/nstate_t/grad_s/grad_t/soc_2e/scf_converger/scal_rel/escalation; 4 says which lines each section now writes; 5.1/5.2 cover socme and its refusals; 7 counts 16 case files and names test_soc_routing.py; 8 replaces 'Not supported'. Every number quoted there was measured on OpenQP 1.3.1 on the test environment. Sections 1.1-1.2, 1.4, 2.2-2.3, 3.1, 3.3 and 6 were not re-audited. Before it, 2026-10-22 22:30 (section 1.3 now says the SOC field shapes exist and no SOC capability is registered; the parser section reports the `RuntimeError` on a missing `energies`/`grad_<i>` export instead of a silent zero, with NAC vectors the only zero-filled case; the Calculation/Environment field lists move `nstate` and `openqp_project` to their real models; the case list is 13 with `mrsf_nonadiabatic_dynamics`; the profile contract is cited at `query.py::resolve_profile`; config section and generator naming updated as in MOLCAS. The rest was not re-audited. Before it, 2026-10-11 16:25)
 
+2026-12-02 (#497) update: OpenQP refuses `properties.nac=nac` whenever SOC/SSC is on; the skill rejects that combination and `all_in_one` now covers energy+gradient+SOC+SSC without NAC.  Hessian profiles write `[properties] export=false` because the engine's IR/Raman child uses `log=/dev/null` and would otherwise export to `/dev/energies`; the parser reads the Hessian/frequency block from `<project>.json` (with the older `<project>.hess.json` fallback).  The framework manifest now lists `ssc`.  Local verification: skill 67, manifest 5/317, real all-in_one and mrsf_frequency runs.  Remote round `tmp_20261202_080525`: PASS, 265 rows (261 PASS / 0 FAIL / 0 ERROR, 4 closed summary rows); all 23 selected OpenQP examples and every openqp skill test passed.
+
+2026-12-02 (#496) update: the current OpenQP package resolves `liboqp` from the active interpreter's site-packages and no longer uses `OPENQP_ROOT`.  `openqp_path` is removed from the schema (an old value is filtered out), the run script exports only `OPENQP_PROJECT` and `OMP_NUM_THREADS`, and dependency library exports stay in the skill `shell` block.  The remote pmd_env round is narrowed to the openqp skill tests and examples whose theory contains openqp.  Local verification: openqp skill tests 67 passed; related verification 107 passed / 84 subtests; pmd_env planning integration 52 passed.  `tools/deploy` was not started (remote about to go offline).
+
+2026-12-01 (#495) update: QM/MM is espf-only.  OpenQP retired `qmmm_export.py`/`qmmm.json`; standalone energy, standalone gradient and `prop/data` all write `espf_*` (standalone HF/DFT ground state is `espf_0`, a single ladder is `espf_<root>`, multiple ladders are `espf_<label>_<root>`).  The parser covers labelled/unlabelled files and maps `espf_0` to `computed_charges[0]`; it reads no `qmmm.json`.  See skill_guide.md.
+
+2026-12-01 (#494) update: `nccv=true` writes the full `type=nc-cv-mrsf` alias on every response driver (SOC/SSC/prop/data included); `prop/data` derives ladders from `nstate_s/t/q` + `grad_s/t/grad_q` + `soc/ssc` and differentiates every requested ladder; QM/MM writes `grad_<ladder>_<root>` / `energies_<ladder>` / `espf_<ladder>_<root>`; the skill reads those files and no longer reads a `qmmm.json`. See skill_guide.md.
+
+2026-12-01 (#493) update: nc-CV-MRSF (`nccv`), SSC (`mrsf_ssc`, `sscme`→`ssc`), and the all-in-one `prop/data` path (`ssc=true`, `nac=nac|nacme`, `grad_s/t/q`, `nstate_q`; response methods treat `grad=[0]` as a sentinel while HF/DFT keep `grad=0`).  QMMM/ONIOM now consume `external_potential`/`point_charges` through `[qmmm] external_field` and write `espf_<label>_<root>` per-state charges; `charge_fit=espf|resp` selects the post-embedding charge readback.  Sections below that say "no NAC with SOC" or "prop is not standalone" are superseded by this update; see skill_guide.md and docs/05-19-openqp.md.
+
 This document covers **OpenQP-specific** implementation details for openqp_skill.
 For the abstract skill development specification (directory structure, schema conventions,
 backend architecture, profile design, etc.), see [SKILL_APP_DEVELOPMENT.md](../SKILL_APP_DEVELOPMENT.md).
@@ -180,6 +190,8 @@ decimals the log prints.
 | `mrsf_nac` | nonadiabatic_coupling | mrsf | nac |
 | `mrsf_soc` | soc_coupling | mrsf | soc |
 | `mrsf_soc_gradient` | soc_coupling | mrsf | data |
+| `mrsf_ssc` | ssc_coupling | mrsf | ssc |
+| `mrsf_all_in_one` | soc_coupling | mrsf | data (prop for dcm) |
 | `mrsf_geometry_optimization` | geometry_optimization | mrsf | optimize |
 | `mrsf_nonadiabatic_dynamics` | nonadiabatic_dynamics | mrsf | data (ktdc, nac; plus `soc=true` under `&md dosoc`) / prop (dcm) |
 | `mrsf_frequency` | vibrational_frequency | mrsf | hess |
@@ -229,7 +241,7 @@ The config is composed of 5 Pydantic sub-models nested in one `SkillConfig`, wit
 - **Calculation**: profile, method, basis, functional, target_states,
   target_nac_pair, target_soc_pair, project, td_type (rpa/tda); `nstate` lives in
   **System** (`schema/config.py:70`) and `openqp_project` in **Environment** (`:301`)
-- **Environment**: openqp_project, openqp_path, openqp_nproc, use_mpi,
+- **Environment**: openqp_project, openqp_nproc, use_mpi,
   mpi_command, keep_tmp, thread, scratch_path, slurm_*, shell
 
 ### 3.2 Key Parameters
@@ -251,7 +263,7 @@ The config is composed of 5 Pydantic sub-models nested in one `SkillConfig`, wit
 | nac_dx | 0.0001 | `[nac]dx` displacement step (bohr) |
 | nac_bp | true | `[nac]bp` Berry phase correction |
 | ~~nac_thread~~ / ~~hess_thread~~ | — | retired (#426): they wrote `[nac]nproc` / `[hess]nproc`, which OpenQP reads only off the MPI path. Writing either name now raises by name; the displacement batch is set by `openqp_nproc` (ranks) and `thread`/`openqp_thread` (OMP per rank), neither of which enters the deck (6a) |
-| openqp_path | '' | Installation root, exported as `OPENQP_ROOT` in the run script and `$OPENQP_ROOT/lib` is prepended to `LD_LIBRARY_PATH`; the `openqp` command itself comes from PATH |
+| ~~openqp_path~~ | — | Retired (#496): the current package resolves `liboqp` from the active interpreter's site-packages; the `openqp` command comes from PATH and dependency library exports stay in `shell` |
 | openqp_nproc | 1 | Number of MPI ranks (MPI mode; mapped to `mpirun -n` and SLURM `--ntasks`). The only rank spelling this skill takes: #427 merged the old `nproc`/`openqp_nproc` pair into it, so a bare `nproc` is refused by name (`mpi_nproc` was already refused since #306) |
 | thread | 1 | OpenMP threads per rank (`OMP_NUM_THREADS`), with `openqp_thread` as its framework spelling (#306, which retires `num_thread`) |
 | use_mpi | false | Use MPI parallelization |
@@ -359,10 +371,9 @@ the engine had finished (round tmp_20261011_085800, `hf_frequency_input` and
 ## 6. Runtime Parameters and Execution
 
 Local script (`{project}.sh`) and SLURM script (`{project}.sbatch`) both export
-environment variables (`OPENQP_PROJECT`, `OMP_NUM_THREADS`; when `openqp_path`
-is set additionally `OPENQP_ROOT` and
-`LD_LIBRARY_PATH=$OPENQP_ROOT/lib:$MKL_LIB:$GCC_LIB:$LD_LIBRARY_PATH`) and run
-the `openqp` command from PATH:
+`OPENQP_PROJECT` and `OMP_NUM_THREADS` and run the `openqp` command from PATH;
+the current package finds `liboqp` in the active interpreter's site-packages,
+and dependency library exports stay in the skill `shell` block:
 
 ```bash
 # No MPI (default, use_mpi=false):

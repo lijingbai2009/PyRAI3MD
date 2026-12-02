@@ -20,7 +20,7 @@ It does not include numpy arrays in the schema, as they are not JSON serializabl
 
 """
 
-from typing import Annotated, List, Optional
+from typing import Annotated, List, Optional, Union
 from pydantic import (BaseModel, BeforeValidator, Field,
                      model_validator)
 
@@ -54,7 +54,13 @@ class System(BaseModel):
     mass: List[float] = []
     coordinates: List[List[float]] = []
     target_coord: List[List[float]] = []
+    # Previous-step geometry for the NACME overlap path ([input] system2).
+    system2: List[List[float]] = []
     point_charges: List[List[float]] = []
+    # External-field embedding (QM/MM): per-atom [V, Fx, Fy, Fz] in a.u.
+    external_potential: List[List[float]] = []
+    q_qm: List[float] = []
+    external_field_file: str = ''
 
     charges: int = DEFAULT['charges']
     total_electron: int = 0
@@ -74,6 +80,7 @@ class System(BaseModel):
     # ladder's count, so a two-manifold run never sizes from the total.
     nstate_s: int = 0
     nstate_t: int = 0
+    nstate_q: int = 0
     current_state: int = 0
     state_label: List[str] = []
     state_spin: List[int] = []               # (nstate,) 2S per state (0=singlet, 2=triplet)
@@ -85,14 +92,17 @@ class System(BaseModel):
     transition_pair: List[List[int]] = [[]]
     nac_pair_map: List[List[int]] = [[]]
     soc_pair_map: List[List[int]] = [[]]
+    ssc_pair_map: List[List[int]] = [[]]
 
     # QM/MM settings (from framework)
     qmmm_key: Optional[str] = None
     qmmm_xyz: str = 'Input'
     highlevel: List[int] = []
     midlevel: List[int] = []
-    embedding: bool = False
-    read_charge: bool = False
+    # The framework injects 'field'/'none'/'charge' into these, while a
+    # standalone input may write a bool.
+    embedding: Union[bool, str] = False
+    read_charge: Union[bool, str] = False
     boundary: List[List[int]] = []
 
     # The framework used to carry a restraint as nineteen flat keys
@@ -164,6 +174,9 @@ class Properties(BaseModel):
 
     nac: List[List[List[float]]] = [[[0.0, 0.0, 0.0]]]
     soc: List[List[float]] = [[0.0]]
+    # SSC couplings, one value per declared S-Q pair (same style as soc).
+    ssc: List[float] = []
+    ssc_components: List[float] = []
 
     # Orbital and density data (from framework)
     mo: str = ''
@@ -203,12 +216,16 @@ class Calculation(BaseModel):
     """Calculation settings: method, profile, basis, functional, SCF/TD parameters."""
     project: str = DEFAULT['project']
     profile: str = DEFAULT['profile']
+    jobtype: str = DEFAULT['jobtype']
     method: str = DEFAULT['method']
     basis: str = DEFAULT['basis']
     functional: str = DEFAULT['functional']
 
-    # TD-DFT type: rpa, tda (tddft) or mrsf (forced for the mrsf method)
+    # TD-DFT type: rpa, tda (tddft) or mrsf (forced for the mrsf method).
+    # nccv=true selects the nc-cv-mrsf spelling for method mrsf.
     td_type: str = DEFAULT['td_type']
+    nccv: bool = DEFAULT['nccv']
+    charge_fit: str = DEFAULT['charge_fit']
 
     # SCF settings (scf_type derived by normalize: rhf/rohf/uhf)
     scf_type: str = DEFAULT['scf_type']
@@ -244,6 +261,7 @@ class Calculation(BaseModel):
     # derives them per step from target_states (the activestate channel).
     grad_s: List[int] = []
     grad_t: List[int] = []
+    grad_q: List[int] = []
     # Two-electron mean-field SOC term.  None means "not stated", which
     # normalize resolves to OpenQP's own default of 1; an explicit 0 must
     # survive, so the field cannot default to a falsy int.
@@ -297,9 +315,10 @@ class Environment(BaseModel):
     # initialization ignores them (not in the schema).
     program: str = 'openqp'
 
-    # OpenQP-specific runtime
+    # OpenQP-specific runtime. The engine is imported-in-place from the
+    # active interpreter (site-packages liboqp), so there is no install
+    # root to name; dependency libraries stay in the skill `shell` block.
     openqp_project: str = DEFAULT['openqp_project']
-    openqp_path: str = DEFAULT['openqp_path']
 
     # MPI switch: default no-MPI mode (OpenMP only, --nompi).
     # use_mpi=True switches the run command to mpirun (no --nompi);

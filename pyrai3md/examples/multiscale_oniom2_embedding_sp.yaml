@@ -9,16 +9,12 @@
 # without those engines does not try to run it.
 
 
-# Electrostatics: NOT embedded yet, and this case is the measurement of
-# that. Read with its no-embedding twin `multiscale_oniom2_no_embedding_sp`
-# on round `tmp_20261102_141755`: the three state totals agree to every
-# printed digit (-82.4745309685 / -82.2523427404 / -82.3817271295), and the
-# high-level deck this run writes carries only the region's net `charge=0` -
-# no point charges, no external potential. `control.embedding: true` reaches
-# the task queue and stops there, so what this pair certifies is the layer
-# bookkeeping and the geometry, not any field effect. Closing it is the
-# ONIOM-side change recorded in dev/TODO.md section 2; until that lands, do
-# not read these two cases as an embedding test.
+# Electrostatics: OpenQP consumes the low-level xTB point charges through the
+# [qmmm] external_field charge rows, installs the ESPF hook on its reference
+# SCF and embeds the requested gradient. Read with its no-embedding twin
+# `multiscale_oniom2_no_embedding_sp`; the two are a model comparison, not a
+# digit-for-digit equality test (OpenQP uses the full ESPF model, Molcas uses
+# its own point-charge ESPF).
 
 control:
   title: multiscale_oniom2_embedding_sp_example

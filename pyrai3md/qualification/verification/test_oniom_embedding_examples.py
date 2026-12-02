@@ -35,10 +35,14 @@ SINGLE_2 = (
     'multiscale_oniom2_orca_embedding_neb',
     'multiscale_oniom2_molcas_embedding_sp',
     'multiscale_oniom2_molcas_no_embedding_sp',
+    'multiscale_oniom2_openqp_embedding_sp',
+    'multiscale_oniom2_openqp_no_embedding_sp',
+    'multiscale_oniom2_openqp_nccv_embedding_xtb',
 )
 SINGLE_3 = (
     'multiscale_oniom3_orca_embedding_npt',
     'multiscale_oniom3_orca_embedding_cell',
+    'multiscale_oniom3_openqp_nccv_embedding_lammps',
 )
 
 
@@ -64,8 +68,14 @@ class TestShippedOniomEmbeddingExamples(unittest.TestCase):
         for name in SINGLE_2:
             raw, config = _load(name)
             self.assertEqual(config.control.multiscale_type, 'oniom')
-            self.assertEqual(config.control.theory, ['orca', 'pyscf']
-                             if 'orca' in name else ['molcas', 'pyscf'])
+            if 'orca' in name:
+                expected = ['orca', 'pyscf']
+            elif 'openqp' in name:
+                expected = (['openqp', 'lammps'] if 'lammps' in name
+                            else ['openqp', 'xtb'])
+            else:
+                expected = ['molcas', 'pyscf']
+            self.assertEqual(config.control.theory, expected)
             self.assertEqual(len(config.system.highlevel), 3)
             state = _queue(config, raw)
             self.assertEqual(len(state.theory), 3)
@@ -79,8 +89,9 @@ class TestShippedOniomEmbeddingExamples(unittest.TestCase):
     def test_three_layer_cases_plan_five_terms(self):
         for name in SINGLE_3:
             raw, config = _load(name)
-            self.assertEqual(config.control.theory,
-                             ['orca', 'pyscf', 'lammps'])
+            expected = (['openqp', 'xtb', 'lammps'] if 'openqp' in name
+                        else ['orca', 'pyscf', 'lammps'])
+            self.assertEqual(config.control.theory, expected)
             self.assertEqual(len(config.system.highlevel), 3)
             self.assertEqual(len(config.system.midlevel), 3)
             self.assertEqual(list(config.system.pbc), [1, 1, 1])
@@ -95,7 +106,9 @@ class TestShippedOniomEmbeddingExamples(unittest.TestCase):
                 ('multiscale_oniom2_orca_embedding_sp',
                  'multiscale_oniom2_orca_no_embedding_sp'),
                 ('multiscale_oniom2_molcas_embedding_sp',
-                 'multiscale_oniom2_molcas_no_embedding_sp')):
+                 'multiscale_oniom2_molcas_no_embedding_sp'),
+                ('multiscale_oniom2_openqp_embedding_sp',
+                 'multiscale_oniom2_openqp_no_embedding_sp')):
             _raw_e, config_e = _load(embedded)
             _raw_c, config_c = _load(control)
             self.assertTrue(config_e.system.embedding)
@@ -107,17 +120,31 @@ class TestShippedOniomEmbeddingExamples(unittest.TestCase):
                              config_c.system.highlevel)
 
     def test_every_case_ships_an_embedding_consumer(self):
-        # ORCA and Molcas both consume point charges; openqp does not, which
-        # is why these cases do not use it.
+        # ORCA, Molcas and OpenQP all consume the external embedding channel.
         for name in SINGLE_2:
             _raw, config = _load(name)
-            self.assertIn(config.control.theory[0], ('orca', 'molcas'), name)
+            self.assertIn(config.control.theory[0],
+                          ('orca', 'molcas', 'openqp'), name)
 
     def test_ai_b_control_pairs_ship_the_switch_off(self):
         for name in ('multiscale_oniom2_orca_no_embedding_sp',
-                     'multiscale_oniom2_molcas_no_embedding_sp'):
+                     'multiscale_oniom2_molcas_no_embedding_sp',
+                     'multiscale_oniom2_openqp_no_embedding_sp'):
             _raw, config = _load(name)
             self.assertFalse(config.system.embedding, name)
+
+    def test_openqp_qmmm_examples_plan_three_stages(self):
+        for name in ('multiscale_qmmm_openqp_embedding_sp',
+                     'multiscale_qmmm_openqp_ssc_sp',
+                     'multiscale_qmmm_openqp_nccv_espf_lammps'):
+            raw, config = _load(name)
+            self.assertEqual(config.control.multiscale_type, 'qmmm')
+            state = _queue(config, raw)
+            roles = {task.get('qmmm_role') for task in state.theory}
+            self.assertEqual(roles, {'field', 'qm', 'energy'}, name)
+            qm = next(task for task in state.theory
+                      if task.get('qmmm_role') == 'qm')
+            self.assertIn('energy', qm.get('capabilities'), name)
 
     def test_neb_endpoints_are_shipped_and_readable(self):
         from pyrai3md.workflow.path import fixture_path, read_xyz_frame

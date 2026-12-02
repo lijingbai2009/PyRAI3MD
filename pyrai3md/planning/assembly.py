@@ -54,7 +54,7 @@ ENGINE_OWNED_ITERATION_JOBTYPES = frozenset(
 # configs: planning capabilities are translated back to tokens and
 # spelled in this order so skills always see one canonical form.
 JOBTYPE_TOKEN_ORDER = (
-    'energy', 'gradient', 'field', 'qmmm', 'nac', 'soc',
+    'energy', 'gradient', 'field', 'qmmm', 'nac', 'soc', 'ssc',
     'dipole', 'transition', 'frequency', 'hessian', 'absorption',
 )
 

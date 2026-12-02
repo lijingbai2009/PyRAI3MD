@@ -34,6 +34,7 @@ TOKEN_TO_CAPABILITY = {
     'gradient': 'gradient',
     'nac': 'nac',
     'soc': 'soc',
+    'ssc': 'ssc',
     'frequency': 'hessian',
     # The analytical matrix only: the same 'hessian' capability, so a
     # multi-backend run is refused here exactly as it is for 'frequency'.
@@ -72,6 +73,7 @@ CAPABILITY_TO_TOKEN = {
     'qmmm': 'qmmm',
     'nac': 'nac',
     'soc': 'soc',
+    'ssc': 'ssc',
     'dipole': 'dipole',
     'transition_dipole': 'transition',
     'hessian': 'frequency',

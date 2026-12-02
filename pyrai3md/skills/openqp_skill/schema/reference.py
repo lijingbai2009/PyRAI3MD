@@ -75,6 +75,16 @@ AVAILABLE_BASIS = [
     'cc-pvqz',
     'aug-cc-pvdz',
     'aug-cc-pvtz',
+    # ECP / SO-ECP and X2C bases used by the relativistic examples.  A
+    # semicolon-separated per-atom list (e.g. cc-pvdz;cc-pvdz-pp) is
+    # validated element-wise.
+    'cc-pvdz-pp',
+    'cc-pvtz-pp',
+    'aug-cc-pvdz-pp',
+    'x2c-tzvpall',
+    'def2-ecp',
+    'lanl2dz',
+    'stuttgart-rlc',
     # Karlsruhe def2 basis sets
     'def2-svp',
     'def2-tzvp',
@@ -127,6 +137,8 @@ AVAILABLE_PROFILES = [
     'mrsf_nac',
     'mrsf_soc',
     'mrsf_soc_gradient',
+    'mrsf_ssc',
+    'mrsf_all_in_one',
     'mrsf_geometry_optimization',
     'mrsf_nonadiabatic_dynamics',
     'mrsf_frequency',
@@ -196,6 +208,23 @@ DEFAULT = {
     'dosoc': 0,
     'nstate_s': 0,
     'nstate_t': 0,
+    'nstate_q': 0,
+    # nc-CV-MRSF algorithm switch (true writes [tdhf] type=nc-cv-mrsf).
+    'nccv': False,
+    # Per-pair SOC (S-T) and SSC (S-Q) result maps.
+    'ssc_pair_map': [[]],
+    'grad_q': [],
+    # Optional post-embedding charge fit: 'espf' (QM/MM q_qm) or 'resp'.
+    'charge_fit': 'espf',
+    # Preserved request tokens for jobtype-aware profile/validation decisions.
+    'jobtype': 'energy',
+    # QM/MM embedding channels (external charges or external field).
+    'embedding': False,
+    'read_charge': False,
+    'point_charges': [],
+    'external_potential': [],
+    'q_qm': [],
+    'qm_atoms': [],
     # Scalar-relativistic DKH order of the reference (OpenQP default 0).
     'scal_rel': 0,
     # Geometry optimization settings
@@ -207,7 +236,6 @@ DEFAULT = {
     'hess_dx': DEFAULT_CONVERGENCE['hess_dx'],
     # OpenQP runtime
     'openqp_project': 'OQP',
-    'openqp_path': '',
     'keep_tmp': 0,
     'verbose': 4,
     'temperature': 298.15,

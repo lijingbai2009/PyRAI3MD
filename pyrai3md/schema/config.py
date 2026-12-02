@@ -1851,6 +1851,8 @@ class Properties(BaseModel):
     # Nonadiabatic coupling and spin-orbit coupling
     nac: List[List[List[float]]] = [[[0.0, 0.0, 0.0]]]  # (nnac, natom, 3)
     soc: List[float] = [0.0]                            # (nsoc,) aligned with soc_pair_map
+    # SSC couplings, result-only until singlet/quintet surface hopping lands.
+    ssc: List[float] = []                              # (nssc,) aligned with the S-Q pairs
 
     # Orbital and density data
     mo: str = ''

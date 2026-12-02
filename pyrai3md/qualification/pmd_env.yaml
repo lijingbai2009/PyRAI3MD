@@ -44,14 +44,15 @@ _timeout: 2400
 # The master is consulted above the family switches, so `false` closes a
 # family even when its own key reads `true`: an optimize round is
 # `_runall: condition` plus `examples.optimize_test: true`, never `false`.
-#_runall: condition
-_runall: true
+# 2026-12-02 (#496): OpenQP-only remote round. `condition` lets the
+# openqp_skill switches and the openqp example keys below decide.
+_runall: condition
 # Integration tests: the cross-mode / all-shipped-example checks in
 # qualification/integration/. They are not unit tests and are skipped by
 # default; true runs them, false skips them (a folded row names this key).
 # `_runall` sits above this switch: true forces integration on, false off,
 # condition lets this key answer. The verification unit suite always runs.
-test_integration: true
+test_integration: false
 _prompts:
   conda_asked: true
 deploy:
@@ -132,24 +133,26 @@ examples:
   # round is about. The molcas QMMM single point is the mixed-ladder deck
   # (`ci: "2 1"` / `spin: "0 1"`), so it is the engine reading for the
   # per-manifold `&ESPF` blocks; its `no_embedding` twin is the control.
-  multiscale_test: false
+  multiscale_test: condition
+  # 2026-12-02 (#496): only the OpenQP multiscale carriers are open;
+  # every other multiscale key stays false.
   # The adaptive family (#455/#464): every `adaptive_*` example, opened
   # by its own key below. `condition` keeps the individual switches in
   # charge, so a round opens exactly the carriers it names.
   adaptive_test: false
   # The original sixteen (mechanical / field / read_charge variants).
-  multiscale_oniom2_no_embedding_sp: false   # round 23 (#450): the charge-scatter band
-  multiscale_oniom2_embedding_sp: false   # round 23 (#450): the charge-scatter band
-  multiscale_oniom2_read_charge_sp: false
-  multiscale_oniom2_no_embedding_md: false
-  multiscale_oniom2_embedding_md: false
-  multiscale_oniom2_read_charge_md: false
-  multiscale_oniom3_no_embedding_sp: false   # round 23 (#450): the charge-scatter band
-  multiscale_oniom3_embedding_sp: false   # round 23 (#450): the charge-scatter band
-  multiscale_oniom3_read_charge_sp: false
-  multiscale_oniom3_no_embedding_md: false
-  multiscale_oniom3_embedding_md: false
-  multiscale_oniom3_read_charge_md: false
+  multiscale_oniom2_no_embedding_sp: true   # #496 OpenQP high + xTB low
+  multiscale_oniom2_embedding_sp: true   # #496 OpenQP high + xTB low
+  multiscale_oniom2_read_charge_sp: true
+  multiscale_oniom2_no_embedding_md: true
+  multiscale_oniom2_embedding_md: true
+  multiscale_oniom2_read_charge_md: true
+  multiscale_oniom3_no_embedding_sp: true   # #496 OpenQP + xTB + LAMMPS
+  multiscale_oniom3_embedding_sp: true   # #496 OpenQP + xTB + LAMMPS
+  multiscale_oniom3_read_charge_sp: true
+  multiscale_oniom3_no_embedding_md: true
+  multiscale_oniom3_embedding_md: true
+  multiscale_oniom3_read_charge_md: true
   # Round 17 (#449): the mixed-ladder QMMM legs. `embedding_sp` is the
   # deck that now writes one `&ESPF` per spin manifold; the twin is the
   # control (no embedding, so one group and no field block).
@@ -197,6 +200,18 @@ examples:
   multiscale_oniom2_molcas_no_embedding_sp: false
   multiscale_oniom3_orca_embedding_npt: false
   multiscale_oniom3_orca_embedding_cell: false
+  # #493 OpenQP true-embedding carriers: QMMM field/SSC and the ONIOM2 A/B
+  # pair.  They need the OpenQP branch with prop/data embedding; kept closed
+  # until a round installs it.
+  multiscale_qmmm_openqp_embedding_sp: true
+  multiscale_qmmm_openqp_ssc_sp: true
+  multiscale_oniom2_openqp_embedding_sp: true
+  multiscale_oniom2_openqp_no_embedding_sp: true
+  # #495/#496 OpenQP nc-CV/QMMM/ONIOM examples: QMMM-ESPF+LAMMPS and the
+  # two ONIOM electrostatic-embedding cases (LAMMPS / GFN2-xTB low level).
+  multiscale_qmmm_openqp_nccv_espf_lammps: true
+  multiscale_oniom3_openqp_nccv_embedding_lammps: true
+  multiscale_oniom2_openqp_nccv_embedding_xtb: true
   # Round 14 (2026-11-01 23:15) closes the last two ORCA rows and did:
   # `tmp_20261101_232010` printed **171 rows, 167 PASS / 0 FAIL / 0 ERROR**
   # (the other 368 rows of the 539-row plan are closed by their switches), so
@@ -586,8 +601,8 @@ examples:
   # The single-method gap arm on cp2k; the only example whose budget is not
   # `_timeout`, for the reason its header gives (13 engine calls a step).
   optimize_cell_gap_cp2k: false
-  multicenter_gradient: false
-  multicenter_md: false
+  multicenter_gradient: true   # #496 OpenQP + xTB
+  multicenter_md: true   # #496 OpenQP + xTB
   # The QMMM ports of the two-center box: same 20-water LAMMPS topology,
   # Molcas for each center. Off until the round that runs them reports its
   # numbers; `sc_charge` costs one cheap solve per center per round, so it
@@ -649,29 +664,29 @@ examples:
   # need PySCF *and* LAMMPS rather than one.
   multicenter_pbc_nve: false   # round 11 ran this row green; round 12 is the ORCA fixture retry
   multicenter_pbc_npt: false   # round 11 ran this row green; round 12 is the ORCA fixture retry
-  md_bagel_fssh: true   # targeted validation 2026-11-11 (BAGEL rank fix)
+  md_bagel_fssh: false   # #496 OpenQP-only round
   # Opened on 2026-10-20 for the MOLCAS reader: `tools/verify.py` section C
   # scans example legs only, so the skill case's calculation directory (which
   # did run on the deployment) is outside its comparison scope. This 10-step
   # C2H4/CASSCF example is the leg that leaves a MOLCAS directory where the
   # reader can claim it.
-  md_molcas_fssh: true   # targeted validation 2026-11-11 (Molcas scratch fix)
+  md_molcas_fssh: false   # #496 OpenQP-only round
   # Three pairs of one spin manifold, declared in a NON-sorted order
   # (`2 3, 1 2, 1 3`), and `nactype: nac` so the engine answers the couplings
   # every step. The framework indexes `results['nac']` by that order, so this
   # is the trajectory-level reading of row identity - the single-pair legs
   # cannot tell a remap from an identity map (#448).
-  md_molcas_fssh_nac: true   # targeted validation 2026-11-11 (Molcas scratch fix)
+  md_molcas_fssh_nac: false   # #496 OpenQP-only round
   # Round 18 (#449): the two carriers this round added - the per-step
   # mixed-spin gradient channel and the mixed two-pass ESPF+NAC deck.
-  md_molcas_fssh_twospin: true   # targeted validation 2026-11-11 (Molcas scratch fix)
-  md_openqp_fssh: false   # round 11 ran this row green; round 12 is the ORCA fixture retry
+  md_molcas_fssh_twospin: false   # #496 OpenQP-only round
+  md_openqp_fssh: true   # #496 OpenQP-only round
   # Needs OpenQP 1.3: a spin-orbit run is answered by `socme` and the
   # ladder-labelled exports (`energies_s`, `grad_s_2`), none of which the
   # 1.2 deployment writes. Measured on 1.3.1 (5 FSSH steps of C2H4, MRSF
   # sto-3g; the last step's 6-row socme returns [0.0943, 0.8181] cm-1 in
   # soc_pair_map order [[1,2],[0,2]], i.e. both S/T couplings).
-  md_openqp_fssh_soc: false   # round 11 ran this row green; round 12 is the ORCA fixture retry
+  md_openqp_fssh_soc: true   # #496 OpenQP-only round
   md_orca_fssh: false   # round 16 read it green; this round touches no orca code
   # The dispatch topologies are qualified now that the runtime that runs them
   # has a green full round behind it (#308). `md_local` and `md_parallel` need
@@ -1327,22 +1342,23 @@ benchmark:
 skills:
   openqp_skill:
     openqp_nproc: 2
-    openqp_path: /public/software/app/openqp-1.3
     openqp_project: OPENQP
     execution_mode: local
+    # #496: the current package resolves liboqp from site-packages;
+    # openqp_path/OPENQP_ROOT are retired. Keep the dependency exports.
     shell:
     - export GCC_LIB=/public/software/compiler/gcc-11.3.0/lib64
     - export MKL_LIB=/public/software/compiler/intel/oneapi/mkl/2025.2/lib/intel64/
     - export MKL_INTERFACE_LAYER="@_MKL_INTERFACE_LAYER@"
     - export MKL_THREADING_LAYER=SEQUENTIAL
-    - export LD_LIBRARY_PATH=$OPENQP_ROOT/lib64:$MKL_LIB:$GCC_LIB:$LD_LIBRARY_PATH
+    - export LD_LIBRARY_PATH=$MKL_LIB:$GCC_LIB:$LD_LIBRARY_PATH
     - export OMPI_MCA_btl_tcp_if_include=ib0
     - module load compiler/openmpi/openmpi-4.1.6
     keep_tmp: 1
-    test: false   # round 11 green; round 12 retries the orca fixtures only
+    test: true   # #496 OpenQP-only round: every openqp skill case
     # The pytest scripts shipped in tests/ (the phase that
     # runs before the cases).
-    runtime_tests: false
+    runtime_tests: true
     # One switch per test case YAML, keyed by its file stem.
     # Read only while `test` is `condition`: a `true` there
     # certifies every case whatever this map says.
@@ -1385,7 +1401,7 @@ skills:
     - export MKL_NUM_THREADS=1
     # Round 15 (#448). The legs this round's readings need are opened by name
     # below; a leg closed here is not withdrawn, only not what #448 changed.
-    test: true   # targeted validation 2026-11-11 (BAGEL rank fix): the long comment above is the stage posture
+    test: false   # #496 OpenQP-only round
     # The pytest scripts shipped in tests/ (the phase that
     # runs before the cases).
     runtime_tests: false
@@ -1552,7 +1568,7 @@ skills:
     # optimization cases stay closed.
     # Round 15 (#448). The legs this round's readings need are opened by name
     # below; a leg closed here is not withdrawn, only not what #448 changed.
-    test: true   # targeted validation 2026-11-11 (Molcas scratch fix)
+    test: false   # #496 OpenQP-only round
     # The pytest scripts shipped in tests/ (the phase that
     # runs before the cases).
     runtime_tests: false

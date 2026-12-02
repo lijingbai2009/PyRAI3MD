@@ -223,6 +223,18 @@ def verify_state_num(data: dict) -> dict:
     return data
 
 
+def _jobtype_tokens(data: dict) -> set:
+    """Canonical jobtype tokens carried by the request."""
+    return {token for token in
+            str(data.get('jobtype', '') or '').lower().split() if token}
+
+
+def _ssc_requested(data: dict) -> bool:
+    """True when this request asks for the SOC+SSC state interaction."""
+    profile = str(data.get('profile', '') or '').lower()
+    return profile == 'mrsf_ssc' or 'ssc' in _jobtype_tokens(data)
+
+
 def verify_state_spin(data: dict) -> dict:
     """Verify state spin consistency and build pair maps.
 
@@ -240,12 +252,16 @@ def verify_state_spin(data: dict) -> dict:
     multiplicity = data['multiplicity']
     state_spin = data['state_spin']
 
-    # singlet system
+    # singlet system.  A quintet row is a legitimate SSC request; a plain
+    # singlet-triplet run keeps the historical 0/2 vocabulary.
     if multiplicity == 1:
-        nsinglet = state_spin.count(0)
-        ntriplet = state_spin.count(2)
-        if nsinglet + ntriplet != len(state_spin):
-            raise ValueError("For a singlet system, state spins must be 0 (singlet) or 2 (triplet).")
+        allowed = {0, 2} | ({4} if _ssc_requested(data) else set())
+        if any(int(spin) not in allowed for spin in state_spin):
+            raise ValueError(
+                "For a singlet system, state spins must be 0 (singlet) or 2 "
+                "(triplet)%s."
+                % (", or 4 (quintet) for an SSC request"
+                   if _ssc_requested(data) else ""))
 
     # non-singlet system
     else:
@@ -265,7 +281,8 @@ def verify_state_spin(data: dict) -> dict:
     order_pairs = [list(pair) for pair in
                    (list(data.get('coupling') or [])
                     + list(data.get('nac_pair_map') or [])
-                    + list(data.get('soc_pair_map') or []))
+                    + list(data.get('soc_pair_map') or [])
+                    + list(data.get('ssc_pair_map') or []))
                    if len(pair) == 2]
     declared = [list(pair) for pair in
                 (data.get('coupling') or []) if len(pair) == 2]
@@ -273,6 +290,8 @@ def verify_state_spin(data: dict) -> dict:
         declared = ([list(pair) for pair in (data.get('nac_pair_map') or [])
                      if len(pair) == 2]
                     + [list(pair) for pair in (data.get('soc_pair_map') or [])
+                       if len(pair) == 2]
+                    + [list(pair) for pair in (data.get('ssc_pair_map') or [])
                        if len(pair) == 2])
     if order_pairs and spins != sorted(spins):
         raise ValueError(
@@ -297,71 +316,85 @@ def verify_state_spin(data: dict) -> dict:
     # the cross product when nothing was declared (a standalone input that
     # wants every cross-spin pair on the coupling surface).
     if declared:
-        nac_pairs, soc_pairs = classify_spin_pairs(declared, data['state_spin'])
+        nac_pairs, soc_pairs, ssc_pairs = classify_spin_pairs(
+            declared, data['state_spin'])
         preset_nac = [list(pair) for pair in (data.get('nac_pair_map') or [])
                       if len(pair) == 2]
+        # The framework classifies every cross-spin pair as SOC today, so a
+        # declared S-Q pair may arrive inside soc_pair_map; compare only the
+        # S-T rows it actually owns and keep S-Q on the SSC channel.
         preset_soc = [list(pair) for pair in (data.get('soc_pair_map') or [])
-                      if len(pair) == 2]
-        # `coupling` is the authority and the two maps are its derived side,
-        # exactly as `data/center.py::derive_pair_declaration` treats them - so
-        # the comparison is coupling against the maps, never a sum of the two.
-        # Adding them was my own #448 defect: on a multi-center run the maps
-        # arrive as the active center's classification, the union then can
-        # never equal either side, and 26 shipped ONIOM2/3 legs were refused
-        # for a disagreement that did not exist (round tmp_20261102_114641).
+                      if len(pair) == 2
+                      and _pair_spins(pair, data['state_spin']) == {0, 2}]
+        preset_ssc = [list(pair) for pair in
+                      (data.get('ssc_pair_map') or []) if len(pair) == 2]
         if (preset_nac and preset_nac != nac_pairs) or \
-                (preset_soc and preset_soc != soc_pairs):
+                (preset_soc and preset_soc != soc_pairs) or \
+                (preset_ssc and preset_ssc != ssc_pairs):
             raise ValueError(
                 "molecule.coupling %r and the declared pair maps "
-                "nac_pair_map=%r soc_pair_map=%r are one statement and these"
-                " two disagree; fix one side."
-                % (declared, preset_nac, preset_soc))
+                "nac_pair_map=%r soc_pair_map=%r ssc_pair_map=%r are one "
+                "statement and these two disagree; fix one side."
+                % (declared, preset_nac, preset_soc, preset_ssc))
     else:
-        nac_pairs, soc_pairs = build_spin_pair_maps(data['state_spin'])
+        nac_pairs, soc_pairs, ssc_pairs = build_spin_pair_maps(
+            data['state_spin'])
     data['coupling'] = [list(pair) for pair in declared] or \
         [list(pair) for pair in nac_pairs] + \
-        [list(pair) for pair in soc_pairs]
+        [list(pair) for pair in soc_pairs] + \
+        [list(pair) for pair in ssc_pairs]
 
     data['nac_pair_map'] = nac_pairs
     data['soc_pair_map'] = soc_pairs
+    data['ssc_pair_map'] = ssc_pairs
     data['nnac'] = len(nac_pairs)
     data['nsoc'] = len(soc_pairs)
     data['nac'] = [[[0.0, 0.0, 0.0]] * natom] * len(nac_pairs)
     data['soc'] = [[0.0]] * len(soc_pairs)
+    data['ssc'] = [0.0] * len(ssc_pairs)
 
     return data
 
 
+def _pair_spins(pair, state_spin):
+    """Spin labels of a declared state pair, empty for an invalid index."""
+    try:
+        return {int(state_spin[int(pair[0])]), int(state_spin[int(pair[1])])}
+    except (IndexError, TypeError, ValueError):
+        return set()
+
+
 def classify_spin_pairs(pairs, state_spin):
-    """Split declared coupling pairs into NAC and SOC pairs by spin.
+    """Split declared coupling pairs into NAC, SOC and SSC channels.
 
-    Mirrors the framework rule: same spin is a nonadiabatic coupling,
-    different spin is a spin-orbit coupling.  A pair naming a state
-    outside the ladder is kept as a NAC pair, which is what the
-    framework does with it, so both sides agree on the row count.
-
-    Parameters
-    ----------
-    pairs : list of list of int
-        Declared 0-based state pairs.
-    state_spin : list of int
-        Sorted spin quantum number (2S) per state.
+    Same spin is a nonadiabatic coupling, 0<->2 is the S-T SOC block and
+    0<->4 is the S-Q spin-spin block.  T-Q/Q-Q pairs are part of the SI
+    data but have no per-pair result channel in this skill yet, so they
+    are not emitted as SOC/SSC rows.
 
     Returns
     -------
-    tuple of (list, list)
-        (nac_pairs, soc_pairs), each in declaration order.
+    tuple of (list, list, list)
+        (nac_pairs, soc_pairs, ssc_pairs), each in declaration order.
     """
     nac_pairs = []
     soc_pairs = []
+    ssc_pairs = []
     for pair in pairs:
         first, second = pair[0], pair[1]
-        if (0 <= first < len(state_spin) and 0 <= second < len(state_spin)
-                and state_spin[first] != state_spin[second]):
-            soc_pairs.append(pair)
-        else:
+        if not (0 <= first < len(state_spin)
+                and 0 <= second < len(state_spin)):
             nac_pairs.append(pair)
-    return nac_pairs, soc_pairs
+            continue
+        if state_spin[first] == state_spin[second]:
+            nac_pairs.append(pair)
+            continue
+        labels = {int(state_spin[first]), int(state_spin[second])}
+        if labels == {0, 2}:
+            soc_pairs.append(pair)
+        elif labels == {0, 4}:
+            ssc_pairs.append(pair)
+    return nac_pairs, soc_pairs, ssc_pairs
 
 
 def derive_soc_settings(data: dict) -> dict:
@@ -385,7 +418,7 @@ def derive_soc_settings(data: dict) -> dict:
         Updated configuration with nstate_s, nstate_t and soc_2e set.
     """
     state_spin = data.get('state_spin') or []
-    for label, spin in (('nstate_s', 0), ('nstate_t', 2)):
+    for label, spin in (('nstate_s', 0), ('nstate_t', 2), ('nstate_q', 4)):
         if not data.get(label):
             data[label] = state_spin.count(spin)
 
@@ -397,7 +430,7 @@ def derive_soc_settings(data: dict) -> dict:
 
 
 def build_spin_pair_maps(state_spin):
-    """Build the NAC and SOC pair maps based on the state spins.
+    """Build the NAC, SOC and SSC pair maps from the state spins.
 
     Parameters
     ----------
@@ -406,11 +439,12 @@ def build_spin_pair_maps(state_spin):
 
     Returns
     -------
-    tuple of (list, list)
-        NAC pair map and SOC pair map.
+    tuple of (list, list, list)
+        NAC, S-T SOC and S-Q SSC pair maps.
     """
     nac_pair_map = []
     soc_pair_map = []
+    ssc_pair_map = []
 
     M = len(state_spin)
 
@@ -418,10 +452,12 @@ def build_spin_pair_maps(state_spin):
         for j in range(i + 1, M):
             if state_spin[i] == state_spin[j]:
                 nac_pair_map.append([i, j])
-            else:
+            elif {int(state_spin[i]), int(state_spin[j])} == {0, 2}:
                 soc_pair_map.append([i, j])
+            elif {int(state_spin[i]), int(state_spin[j])} == {0, 4}:
+                ssc_pair_map.append([i, j])
 
-    return nac_pair_map, soc_pair_map
+    return nac_pair_map, soc_pair_map, ssc_pair_map
 
 
 def derive_scf_type(data: dict) -> dict:
@@ -482,14 +518,19 @@ def derive_td_type(data: dict) -> dict:
     """
     method = data['method']
     td_type = data.get('td_type', 'tda').lower()
+    nccv = bool(data.get('nccv'))
 
     if method == 'mrsf':
-        data['td_type'] = 'mrsf'
+        data['td_type'] = 'nc-cv-mrsf' if nccv else 'mrsf'
     elif method == 'tddft':
+        if nccv:
+            raise ValueError("nccv=true requires method mrsf (nc-cv-mrsf).")
         if td_type not in ('rpa', 'tda'):
             raise ValueError(f"tddft method requires td_type rpa or tda, got '{td_type}'.")
         data['td_type'] = td_type
     else:
+        if nccv:
+            raise ValueError("nccv=true requires method mrsf (nc-cv-mrsf).")
         data['td_type'] = ''
 
     return data
@@ -547,8 +588,19 @@ def derive_nac_type(data: dict) -> dict:
         Updated configuration with the normalized nac_type.
     """
     profile = data.get('profile', '')
-    if profile.endswith('_nonadiabatic_dynamics'):
+    # nc-CV has no standalone runtype=nac route (the checker keeps it for
+    # energy/grad/optimize and the overlap routes); take the all-in-one
+    # data path instead, which answers the numerical NAC with nc-CV.
+    if data.get('nccv') and str(profile).lower() == 'mrsf_nac':
+        data['profile'] = 'mrsf_all_in_one'
+        profile = 'mrsf_all_in_one'
+    if profile.endswith('_nonadiabatic_dynamics') or profile == 'mrsf_all_in_one':
         nac_type = str(data.get('nac_type') or 'ktdc').strip().lower()
+        if profile == 'mrsf_all_in_one' and 'nac' in _jobtype_tokens(data) \
+                and nac_type not in ('dcm', 'nac'):
+            # A combined NAC request with the default ktdc spelling means
+            # the numerical vector route, not "no coupling".
+            nac_type = 'nac'
         if nac_type not in ('dcm', 'nac'):
             # 'ktdc' and anything unrecognised take the plain
             # energy+gradient data path.

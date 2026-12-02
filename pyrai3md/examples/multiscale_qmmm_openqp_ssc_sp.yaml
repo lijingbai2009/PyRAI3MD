@@ -1,0 +1,47 @@
+# Multiscale composite test: QMMM (OpenQP MRSF high + LAMMPS low),
+# embedding=True, energy + SSC single-point.
+# Topology: Dispatcher local / Workflow single / Calculator composite (3 tasks)
+# Run: pyrai3md multiscale_qmmm_openqp_ssc_sp.yaml
+#
+# One singlet and one quintet (molecule.spin uses S, so 2 -> 2S=4).  The QM
+# task spells energy gradient ssc for the QMMM queue and resolves to the
+# prop/data all-in-one path (ssc=true); SSC is returned as a result-only
+# channel until singlet/quintet surface hopping lands.  No SSC NAMD.
+# This file belongs to the multiscale_test family (pmd_env.yaml).
+
+control:
+  title: multiscale_qmmm_openqp_ssc_sp_example
+  jobtype: energy ssc
+  theory: [openqp, lammps]
+  multiscale_type: qmmm
+
+atoms: [O, H, H, O, H, H]
+coordinates:
+  - [1.000000000, 1.000000000, 1.000000000]
+  - [2.000000000, 1.000000000, 1.000000000]
+  - [1.000000000, 2.000000000, 1.000000000]
+  - [5.000000000, 5.000000000, 5.000000000]
+  - [6.000000000, 5.000000000, 5.000000000]
+  - [5.000000000, 6.000000000, 5.000000000]
+
+molecule:
+  charges: 0
+  multiplicity: 1
+  pbc: [0, 0, 0]
+  ci: "1 1"
+  spin: "0 2"
+  coupling: "1 2"
+  highlevel: [1, 2, 3]
+  q_qm: [-0.83, 0.415, 0.415]
+  embedding: true
+
+openqp:
+  method: mrsf
+  basis: sto-3g
+  functional: bhhlyp
+
+lammps:
+  method: ff
+  lammps_project: qmmm_cluster_test
+  lammps_shake: 0
+  python_enabled: true

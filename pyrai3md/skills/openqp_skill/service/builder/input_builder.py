@@ -36,6 +36,7 @@ from ..templates.openqp_templates import (
     NAC_TEMPLATE,
     OPTIMIZE_TEMPLATE,
     HESS_TEMPLATE,
+    QMMM_TEMPLATE,
 )
 
 
@@ -107,6 +108,10 @@ def build_input(config, workflow) -> str:
         if block:
             input_blocks.append(block)
 
+    qmmm_block = build_qmmm_section(config, workflow)
+    if qmmm_block:
+        input_blocks.append(qmmm_block)
+
     return '\n\n'.join(input_blocks) + '\n'
 
 
@@ -149,9 +154,32 @@ def build_input_section(config, workflow) -> str:
     input_extra_line = ''
     if workflow.is_soc:
         input_extra_line = f"\nispher=false\nsoc_2e={config.soc_2e}"
+    if getattr(config, 'external_field_file', ''):
+        input_extra_line += "\nqmmm_flag=true"
+
+    # NACME continues from a previous geometry.  The backend stores the
+    # previous step's coordinates in system2; a first step falls back to the
+    # current geometry (a zero-overlap coupling, which is the meaningful
+    # first-step value for a continuous trajectory).
+    system2_block = ''
+    needs_system2 = (
+        workflow.runtype in ('data', 'prop') and config.nac_type == 'dcm')
+    # nc-CV NAC is answered by the numerical overlap route (OpenQP rewrites
+    # the request to NACME), which reads the previous geometry.
+    if config.nccv and workflow.has_nac:
+        needs_system2 = True
+    if needs_system2:
+        coords = (config.system2
+                  if len(config.system2) == len(config.atoms)
+                  else config.coordinates)
+        rows = '\n'.join(
+            f'  {atom} {coord[0]:16.10f} {coord[1]:16.10f} {coord[2]:16.10f}'
+            for atom, coord in zip(config.atoms, coords))
+        system2_block = f'\nsystem2=\n{rows}'
 
     return INPUT_TEMPLATE.format(
         system=f'{project}.xyz',
+        system2_block=system2_block,
         charge=config.charges,
         method=oqp_method,
         runtype=workflow.runtype,
@@ -284,7 +312,12 @@ def build_tdhf_section(config, workflow) -> str:
         nstate = config.nstate_s or config.nstate
         ladder_line = (f"\nnstate_s={config.nstate_s}"
                        f"\nnstate_t={config.nstate_t}")
+        if config.nstate_q:
+            ladder_line += f"\nnstate_q={config.nstate_q}"
 
+    # normalize() spells nccv=true as nc-cv-mrsf; the current OpenQP branch
+    # accepts that alias (and its full kernel set) on every response driver,
+    # including SOC/SSC/prop/data.
     return TDHF_TEMPLATE.format(
         td_type=config.td_type,
         nstate=nstate,
@@ -324,15 +357,35 @@ def spin_ladder_selectors(config):
     if config.grad_s or config.grad_t:
         return sorted(set(config.grad_s)), sorted(set(config.grad_t))
 
-    nsinglet = config.nstate_s
+    n_s = config.nstate_s
+    n_t = config.nstate_t
     singlet_roots = []
     triplet_roots = []
     for state in config.target_states:
-        if state < nsinglet:
+        if state < n_s:
             singlet_roots.append(state + 1)
-        else:
-            triplet_roots.append(state - nsinglet + 1)
+        elif state < n_s + n_t:
+            triplet_roots.append(state - n_s + 1)
+        # A state beyond the triplet ladder is a quintet; quintet_selectors
+        # owns that channel.
     return sorted(set(singlet_roots)), sorted(set(triplet_roots))
+
+
+def quintet_selectors(config):
+    """Root list for the quintet ladder of an SSC gradient request.
+
+    The flat state order is singlet, triplet, then quintet; roots count
+    from 1 within each ladder.
+    """
+    if config.grad_q:
+        return sorted(set(config.grad_q))
+    n_s = config.nstate_s
+    n_t = config.nstate_t
+    roots = []
+    for state in config.target_states:
+        if state >= n_s + n_t:
+            roots.append(state - n_s - n_t + 1)
+    return sorted(set(roots))
 
 
 def build_properties_section(config, workflow) -> str:
@@ -373,38 +426,52 @@ def build_properties_section(config, workflow) -> str:
     """
     method = config.method
     target_states = config.target_states
+    lines = []
 
-    selector_line = ''
-    soc_line = ''
     if workflow.two_manifold:
-        grad_s, grad_t = spin_ladder_selectors(config)
-        # runtype=soc answers couplings only; a gradient request there is
-        # refused by the engine, so the selectors stay off the deck.
-        if workflow.runtype != 'soc':
+        if workflow.gradient:
+            grad_s, grad_t = spin_ladder_selectors(config)
             if grad_s:
-                selector_line += 'grad_s=%s\n' % ','.join(str(r) for r in grad_s)
+                lines.append('grad_s=%s' % ','.join(str(r) for r in grad_s))
             if grad_t:
-                selector_line += 'grad_t=%s\n' % ','.join(str(r) for r in grad_t)
-            soc_line = 'soc=true'
+                lines.append('grad_t=%s' % ','.join(str(r) for r in grad_t))
+            grad_q = quintet_selectors(config)
+            if grad_q:
+                lines.append('grad_q=%s' % ','.join(str(r) for r in grad_q))
+        # The dedicated runtype=soc/ssc drivers take no soc/ssc switch.
+        if workflow.runtype in ('data', 'prop'):
+            tokens = set(str(config.jobtype or '').lower().split())
+            profile = str(config.profile or '').lower()
+            if ('soc' in tokens or config.dosoc
+                    or profile in ('mrsf_soc', 'mrsf_soc_gradient')):
+                lines.append('soc=true')
+            if workflow.is_ssc:
+                lines.append('ssc=true')
     elif method == 'hf':
-        selector_line = 'grad=0'
-    else:
-        selector_line = 'grad=%s' % ','.join(
-            str(k + 1) for k in sorted(target_states))
+        # HF/DFT root 0 is the ground-state gradient, a real request.
+        if workflow.gradient or workflow.runtype in ('grad', 'optimize', 'hess'):
+            lines.append('grad=0')
+    elif workflow.gradient:
+        lines.append('grad=%s' % ','.join(
+            str(k + 1) for k in sorted(target_states)))
 
-    nac_line = ''
-    if workflow.is_nac_profile and workflow.runtype in ('prop', 'data'):
+    if workflow.has_nac and workflow.runtype in ('data', 'prop'):
         if config.nac_type == 'dcm':
-            nac_line = 'nac=nacme'
+            lines.append('nac=nacme')
         elif config.nac_type == 'nac':
-            nac_line = 'nac=nac'
+            lines.append('nac=nac')
 
-    # Assembled as lines so a selector set that names nothing leaves no
-    # blank line inside the section.
-    lines = [entry for entry in (selector_line.rstrip('\n'), soc_line, nac_line)
-             if entry]
+    if str(getattr(config, 'charge_fit', '') or '').lower() == 'resp':
+        lines.append('scf_prop=resp')
 
-    return PROPERTIES_TEMPLATE.format(selector_lines='\n'.join(lines))
+    # A Hessian's result is <project>.hess.json, which save_freqs() writes
+    # independently of [properties] export.  Leave export off for hess:
+    # OpenQP's IR/Raman intensity child runs with log=/dev/null, so an
+    # inherited export=true makes it write /dev/energies (permission denied)
+    # after the numerical Hessian has already finished.
+    export_line = 'false' if workflow.runtype == 'hess' else 'true'
+    return PROPERTIES_TEMPLATE.format(
+        export_line=export_line, selector_lines='\n'.join(lines))
 
 
 def build_nac_section(config, workflow) -> str:
@@ -527,6 +594,20 @@ def build_hess_section(config, workflow) -> str:
         state=state,
         dx=config.hess_dx,
     )
+
+
+def build_qmmm_section(config, workflow) -> str:
+    """Build the [qmmm] section for an external ESPF field or point charges."""
+    external = str(getattr(config, 'external_field_file', '') or '')
+    if not external:
+        return ''
+    raw = str(getattr(config, 'embedding', '') or '').strip().lower()
+    if raw in ('', 'none', 'false', '0', 'field', 'espf', 'espf_full',
+               'split', 'true', '1'):
+        embedding = 'espf'
+    else:
+        embedding = 'electrostatic'
+    return QMMM_TEMPLATE.format(external_field=external, embedding=embedding)
 
 
 def write_xyz_file(config, calcdir: str):

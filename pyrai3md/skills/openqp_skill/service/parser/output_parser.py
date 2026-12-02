@@ -179,6 +179,7 @@ def parse_export_files(config, calcdir: str, workflow) -> dict:
         # this run exported (see the NAC/SOC readers below).
         'nac': np.empty((0, natom, 3)),
         'soc': np.empty(0),
+        'ssc': np.empty(0),
         'coordinates': [],
         # Reserved fin_velocity return channel (no velocity output)
         'fin_velocity': _extract_velocities(config, calcdir),
@@ -193,8 +194,24 @@ def parse_export_files(config, calcdir: str, workflow) -> dict:
     if workflow.two_manifold:
         _fill_manifold_energies(config, calcdir, results)
         _fill_manifold_gradients(config, calcdir, workflow, results)
+        _fill_espf_charges(config, calcdir, results)
         if workflow.is_soc:
             _fill_socme(config, calcdir, results)
+        if workflow.is_ssc:
+            _fill_sscme(config, calcdir, results)
+        if workflow.has_nac:
+            _fill_manifold_nac(config, calcdir, results)
+        _fill_resp(config, calcdir, results)
+        return results
+
+    # A Hessian run publishes its matrix and modes in the result JSON, not
+    # in the fixed-name `energies` export.  Read it before the mandatory
+    # energy check; the current package names the file <project>.json while
+    # older runs wrote <project>.hess.json.
+    if runtype == 'hess':
+        _fill_hess(config, calcdir, results)
+        _fill_espf_charges(config, calcdir, results)
+        _fill_resp(config, calcdir, results)
         return results
 
     # State energies: the export file "energies" lists one energy
@@ -222,20 +239,30 @@ def parse_export_files(config, calcdir: str, workflow) -> dict:
     # pairing a real surface with one of those rows saw a flat place rather
     # than a missing calculation.
     needed = max(nstate, nsurf) + offset
-    if len(energies) < needed:
-        raise RuntimeError(
-            "OpenQP export file 'energies' in %s carries %d line(s) while this "
-            "run needs %d state(s)%s (calculation ladder %d, declared ladder "
-            "%d), so state(s) %d..%d have no energy to be read into and a zero "
-            "row would be taken for a surface"
-            % (calcdir, len(energies), needed - offset,
-               ' plus the triplet reference row the mrsf convention skips'
-               if offset else '',
-               nstate, nsurf, max(len(energies) - offset, 0),
-               needed - offset - 1))
-    results['energy'][0] = energies[offset]
-    if method != 'hf':
-        results['energy'][1:] = energies[1 + offset:nsurf + offset]
+    if len(energies) < needed and getattr(config, 'external_field_file', ''):
+        # The standalone QM/MM gradient shortcut publishes the followed
+        # state's embedded energy, not the MRSF reference row in front of
+        # it; that single row is the surface this request asked for.
+        if not len(energies):
+            raise RuntimeError(
+                "OpenQP export file 'energies' in %s is empty while the "
+                "QM/MM run asked for a state energy" % calcdir)
+        results['energy'][0] = energies[0]
+    else:
+        if len(energies) < needed:
+            raise RuntimeError(
+                "OpenQP export file 'energies' in %s carries %d line(s) while "
+                "this run needs %d state(s)%s (calculation ladder %d, declared "
+                "ladder %d), so state(s) %d..%d have no energy to be read into "
+                "and a zero row would be taken for a surface"
+                % (calcdir, len(energies), needed - offset,
+                   ' plus the triplet reference row the mrsf convention skips'
+                   if offset else '',
+                   nstate, nsurf, max(len(energies) - offset, 0),
+                   needed - offset - 1))
+        results['energy'][0] = energies[offset]
+        if method != 'hf':
+            results['energy'][1:] = energies[1 + offset:nsurf + offset]
 
     # Gradients: hf ground state = grad_0; otherwise state k -> grad_{k+1}.
     # runtype=data (compute_data, the dynamics energy+gradient path)
@@ -245,10 +272,10 @@ def parse_export_files(config, calcdir: str, workflow) -> dict:
             grad = _load_matrix(calcdir, 'grad_0')
             if grad is None:
                 raise RuntimeError(
-                    "OpenQP export file 'grad_0' is missing or unreadable in "
-                    "%s while the run asked for a gradient; the ground-state "
-                    "row would otherwise stay zero and read as a flat surface"
-                    % calcdir)
+                    "OpenQP export file 'grad_0' is missing or unreadable "
+                    "in %s while the run asked for a gradient; the "
+                    "ground-state row would otherwise stay zero and read "
+                    "as a flat surface" % calcdir)
             results['gradient'][0] = grad
         else:
             for k in target_states:
@@ -257,10 +284,11 @@ def parse_export_files(config, calcdir: str, workflow) -> dict:
                 grad = _load_matrix(calcdir, f'grad_{k + 1}')
                 if grad is None:
                     raise RuntimeError(
-                        "OpenQP export file 'grad_%d' is missing or unreadable "
-                        "in %s, so state %d of the pair this run follows has no "
-                        "gradient; a zero-filled row keeps the shape contract "
-                        "and would be stepped on as if it were a surface"
+                        "OpenQP export file 'grad_%d' is missing or "
+                        "unreadable in %s, so state %d of the pair this "
+                        "run follows has no gradient; a zero-filled row "
+                        "keeps the shape contract and would be stepped on "
+                        "as if it were a surface"
                         % (k + 1, calcdir, k))
                 results['gradient'][k] = grad
 
@@ -287,6 +315,10 @@ def parse_export_files(config, calcdir: str, workflow) -> dict:
                     'was written for it.' % (list(pair), name)))
             if nac_list:
                 results['nac'] = np.array(nac_list)
+
+    # All-in-one data NAC (independent vectors, or the nc-CV overlap route).
+    if runtype == 'data' and workflow.has_nac:
+        _fill_manifold_nac(config, calcdir, results)
 
     # NAC vector single point (runtype=nac): OpenQP supports only one
     # state pair per run, so only the first requested pair is read
@@ -324,24 +356,8 @@ def parse_export_files(config, calcdir: str, workflow) -> dict:
             if 0 <= istate < nsurf:
                 results['energy'][istate] = final_energy
 
-    # Hessian / frequencies: read <project>.hess.json
-    if runtype == 'hess':
-        project = config.project
-        hess_file = os.path.join(calcdir, f'{project}.hess.json')
-        if os.path.exists(hess_file):
-            with open(hess_file, 'r') as f:
-                hess_data = json.load(f)
-
-            results['hessian'] = np.array(hess_data.get('hessian', []))
-            results['frequencies'] = np.array(hess_data.get('freqs', []))
-            results['norm_mode'] = _as_norm_modes(
-                hess_data.get('modes', []), natom)
-
-            energy = hess_data.get('energy', None)
-            istate = target_states[0]
-            if energy is not None and 0 <= istate < nsurf:
-                results['energy'][istate] = energy
-
+    _fill_espf_charges(config, calcdir, results)
+    _fill_resp(config, calcdir, results)
     return results
 
 
@@ -391,29 +407,30 @@ def _load_nac_pairs(calcdir, pairs, missing):
 
 
 def _ladder_counts(config):
-    """State counts of the singlet and triplet ladders of a two-manifold run.
+    """State counts of the singlet/triplet/quintet ladders.
 
-    Returns the sizes OpenQP converged the ladders to (what `socme`
-    enumerates) and the number of states the input declares in each (what
-    the returned arrays carry).  A ladder whose nstate_* is unset falls back
-    on the declared rows, which is the same rule the input builder uses.
-
-    Parameters
-    ----------
-    config : SkillConfig
-        Configuration container (system submodel fields).
+    Returns the sizes OpenQP converged the ladders to (what `socme` and
+    `sscme` enumerate) and the number of states the input declares in each
+    (what the returned arrays carry).  A ladder whose nstate_* is unset
+    falls back on the declared rows, which is the same rule the input
+    builder uses.
 
     Returns
     -------
-    tuple of (int, int, int, int)
-        (declared_singlets, declared_triplets, ladder_singlets, ladder_triplets)
+    tuple of (int, int, int, int, int, int)
+        (declared_s, declared_t, declared_q, ladder_s, ladder_t, ladder_q)
     """
-    spins = [int(value) for value in (config.state_spin or [])]
-    declared_s = spins.count(0) if spins else config.nstate
+    spins = [int(value) for value in
+             (getattr(config, 'state_spin', None) or [])]
+    declared_s = (spins.count(0) if spins
+                  else int(getattr(config, 'nstate', 1) or 1))
     declared_t = spins.count(2) if spins else 0
-    ladder_s = int(config.nstate_s or declared_s)
-    ladder_t = int(config.nstate_t or declared_t)
-    return declared_s, declared_t, ladder_s, ladder_t
+    declared_q = spins.count(4) if spins else 0
+    ladder_s = int(getattr(config, 'nstate_s', 0) or declared_s)
+    ladder_t = int(getattr(config, 'nstate_t', 0) or declared_t)
+    ladder_q = int(getattr(config, 'nstate_q', 0) or declared_q)
+    return (declared_s, declared_t, declared_q,
+            ladder_s, ladder_t, ladder_q)
 
 
 def _read_ladder_rows(calcdir, name, needed, ladder):
@@ -459,7 +476,8 @@ def _read_ladder_rows(calcdir, name, needed, ladder):
     return rows
 
 
-def _fill_manifold_energies(config, calcdir, results) -> None:
+def _fill_manifold_energies(config, calcdir, results,
+                            allow_missing=False) -> None:
     """Fill state energies from the labelled ladder energy exports.
 
     The framework's state list is ordered singlet-then-triplet (state_spin
@@ -475,17 +493,46 @@ def _fill_manifold_energies(config, calcdir, results) -> None:
     results : dict
         Results dictionary to fill in place.
     """
-    declared_s, declared_t, _, _ = _ladder_counts(config)
+    declared_s, declared_t, declared_q, _, _, _ = _ladder_counts(config)
     if declared_s:
-        rows = _read_ladder_rows(calcdir, 'energies_s', declared_s, 'singlet')
-        results['energy'][0:declared_s] = rows[1:1 + declared_s]
+        try:
+            rows = _read_ladder_rows(
+                calcdir, 'energies_s', declared_s, 'singlet')
+        except RuntimeError:
+            if not allow_missing:
+                raise
+            rows = None
+        if rows is not None:
+            results['energy'][0:declared_s] = rows[1:1 + declared_s]
     if declared_t:
-        rows = _read_ladder_rows(calcdir, 'energies_t', declared_t, 'triplet')
-        results['energy'][declared_s:declared_s + declared_t] = \
-            rows[1:1 + declared_t]
+        try:
+            rows = _read_ladder_rows(
+                calcdir, 'energies_t', declared_t, 'triplet')
+        except RuntimeError:
+            if not allow_missing:
+                raise
+            rows = None
+        if rows is not None:
+            results['energy'][declared_s:declared_s + declared_t] = \
+                rows[1:1 + declared_t]
+    if declared_q:
+        # The prop/data SSC step solves the quintet ladder for the SI
+        # matrix but does not publish a named energies_q export (its Q
+        # energy lives only in the SI block).  The requested SSC channel is
+        # the coupling table, so a missing Q energy must not fail the run;
+        # the row stays zero rather than fabricating a surface.
+        try:
+            rows = _read_ladder_rows(
+                calcdir, 'energies_q', declared_q, 'quintet')
+        except RuntimeError:
+            rows = None
+        if rows is not None:
+            start = declared_s + declared_t
+            results['energy'][start:start + declared_q] = rows[1:1 + declared_q]
 
 
-def _fill_manifold_gradients(config, calcdir, workflow, results) -> None:
+def _fill_manifold_gradients(config, calcdir, workflow, results,
+                             allow_missing=False) -> None:
     """Fill per-state gradients from the labelled ladder gradient exports.
 
     Each state k of the flat list maps to root k+1 of its own ladder, which
@@ -504,19 +551,25 @@ def _fill_manifold_gradients(config, calcdir, workflow, results) -> None:
     results : dict
         Results dictionary to fill in place.
     """
-    if workflow.runtype == 'soc':
+    if not workflow.gradient:
         return
 
-    declared_s, _, _, _ = _ladder_counts(config)
+    declared_s, declared_t, _, _, _, _ = _ladder_counts(config)
     for state in sorted(config.target_states):
         if state < declared_s:
             name, label = f'grad_s_{state + 1}', 'singlet'
             index = state
-        else:
+        elif state < declared_s + declared_t:
             name, label = f'grad_t_{state - declared_s + 1}', 'triplet'
+            index = state
+        else:
+            name = f'grad_q_{state - declared_s - declared_t + 1}'
+            label = 'quintet'
             index = state
         grad = _load_matrix(calcdir, name)
         if grad is None:
+            if allow_missing:
+                continue
             raise RuntimeError(
                 "OpenQP export file '%s' is missing or unreadable in %s, so "
                 "state %d of the %s ladder this run follows has no gradient; "
@@ -550,7 +603,9 @@ def _fill_socme(config, calcdir, results) -> None:
     if not config.soc_pair_map:
         return
 
-    _, _, ladder_s, ladder_t = _ladder_counts(config)
+    _, _, _, ladder_s, ladder_t, _ = _ladder_counts(config)
+    if not ladder_t:
+        return
     table = _load_matrix(calcdir, 'socme')
     if table is None:
         raise RuntimeError(
@@ -594,6 +649,209 @@ def _fill_socme(config, calcdir, results) -> None:
         values.append(float(np.sqrt(collapsed[key])))
 
     results['soc'] = np.array(values, dtype=float)
+
+
+def _fill_sscme(config, calcdir, results) -> None:
+    """Read `sscme` and collapse it to one value per declared S-Q pair.
+
+    Columns are S_index, Q_index, M, Re, Im, Abs; the five M components
+    (-2..+2) of one pair are combined with the same RSS rule the SOC reader
+    uses for its three Ms components.
+    """
+    if not config.ssc_pair_map:
+        return
+    _, _, _, ladder_s, ladder_t, ladder_q = _ladder_counts(config)
+    if not ladder_q:
+        return
+    table = _load_matrix(calcdir, 'sscme')
+    if table is None:
+        raise RuntimeError(
+            "OpenQP export file 'sscme' not found in %s while the run asked "
+            "for spin-spin coupling (check the OpenQP log)" % calcdir)
+    table = np.atleast_2d(table)
+    expected = ladder_s * ladder_q * 5
+    if len(table) != expected:
+        raise RuntimeError(
+            "OpenQP export file 'sscme' in %s carries %d row(s) but the run "
+            "solved %d singlet x %d quintet x 5 M = %d"
+            % (calcdir, len(table), ladder_s, ladder_q, expected))
+
+    collapsed = {}
+    for row in table:
+        ist, jst = int(row[0]), int(row[1])
+        key = (ist, ladder_s + ladder_t + jst)
+        collapsed[key] = collapsed.get(key, 0.0) + float(row[5]) ** 2
+
+    spins = [int(value) for value in (config.state_spin or [])]
+    values = []
+    for pair in config.ssc_pair_map:
+        if len(pair) < 2:
+            continue
+        first, second = int(pair[0]), int(pair[1])
+        singlet, quintet = ((first, second)
+                            if spins and spins[first] == 0
+                            else (second, first))
+        key = (singlet, quintet)
+        if key not in collapsed:
+            raise RuntimeError(
+                "OpenQP export file 'sscme' in %s holds no row for the "
+                "singlet-quintet pair %s this input declares"
+                % (calcdir, pair))
+        values.append(float(np.sqrt(collapsed[key])))
+    results['ssc'] = np.array(values, dtype=float)
+
+
+def _fill_manifold_nac(config, calcdir, results) -> None:
+    """Read NACME matrices or numerical NAC vectors from an all-in-one run."""
+    nac_type = str(getattr(config, 'nac_type', '') or '').lower()
+    # nc-CV NAC is rewritten to the numerical-overlap NACME route inside
+    # OpenQP; the export is a NACME matrix, not a NAC vector.
+    if nac_type == 'dcm' or (config.nccv and nac_type == 'nac'):
+        found = False
+        for name in ('nacme', 'dcme', 'nacme_s', 'nacme_t', 'nacme_q'):
+            matrix = _load_matrix(calcdir, name)
+            if matrix is not None:
+                results[name] = matrix
+                found = True
+        if found:
+            return
+        if nac_type == 'dcm':
+            raise RuntimeError(
+                "OpenQP did not write a NACME export in %s while the run "
+                "asked for it" % calcdir)
+
+    pairs = _selected_nac_pairs(config)
+    if not pairs:
+        return
+    vectors = []
+    for pair in pairs:
+        a, b = sorted(pair)
+        vec = None
+        for name in (f'nac_{a + 1}_{b + 1}', f'nac_{a}_{b}'):
+            vec = _load_matrix(calcdir, name)
+            if vec is not None:
+                break
+        if vec is None:
+            raise RuntimeError(
+                "OpenQP: NAC pair %r was requested but no export was written "
+                "in %s" % (list(pair), calcdir))
+        vectors.append(vec)
+    results['nac'] = np.array(vectors)
+
+
+def _fill_hess(config, calcdir, results) -> None:
+    """Read the Hessian block from the OpenQP result JSON.
+
+    Current OpenQP writes ``<project>.json`` with ``hess`` and
+    ``frequency_modes``; older runs wrote a ``<project>.hess.json`` sidecar
+    with ``hessian``/``freqs``/``modes``.  A frequency run does not publish
+    the fixed-name ``energies`` file, so this reader owns the whole path.
+    """
+    project = config.project
+    hess_data = None
+    for name in (f'{project}.hess.json', f'{project}.json'):
+        path = os.path.join(calcdir, name)
+        if not os.path.exists(path):
+            continue
+        try:
+            with open(path, 'r') as handle:
+                hess_data = json.load(handle)
+            break
+        except (OSError, ValueError):
+            continue
+    if not isinstance(hess_data, dict):
+        return
+
+    hessian = hess_data.get('hessian', hess_data.get('hess', []))
+    frequency_modes = hess_data.get('frequency_modes') or {}
+    freqs = hess_data.get('freqs', frequency_modes.get('frequencies_cm-1'))
+    modes = hess_data.get('modes',
+                          frequency_modes.get('normal_mode_eigenvectors'))
+    if hessian:
+        results['hessian'] = np.array(hessian)
+    if freqs is not None:
+        results['frequencies'] = np.array(freqs)
+    if modes is not None:
+        results['norm_mode'] = _as_norm_modes(modes, int(config.natom or 1))
+
+    energy = hess_data.get('energy', None)
+    if energy is None:
+        return
+    istate = (getattr(config, 'target_states', None) or [0])[0]
+    if 0 <= istate < len(results['energy']):
+        results['energy'][istate] = energy
+
+
+def _fill_espf_charges(config, calcdir, results) -> None:
+    """Read the QM/MM per-state ESPF charge files.
+
+    OpenQP writes ``espf_<ladder>_<root>`` for each differentiated state
+    (one charge per line, QM atom order).  A single-ladder run writes
+    unlabelled ``espf_<root>``.  A standalone HF/DFT QM/MM run (energy or
+    gradient) names its embedded ground state ``espf_0``.  The state order
+    is the flat singlet/triplet/quintet ladder this skill reports.
+    """
+    natom = int(config.natom or 0)
+    nstate = int(config.nstate or 1)
+    if not natom:
+        return
+    declared_s, declared_t, declared_q, _, _, _ = _ladder_counts(config)
+    offsets = {'s': 0, 't': declared_s, 'q': declared_s + declared_t}
+    counts = {'s': declared_s, 't': declared_t, 'q': declared_q}
+    charges = np.zeros((nstate, natom))
+    filled = False
+    for label in ('s', 't', 'q'):
+        for root in range(1, counts[label] + 1):
+            vector = _load_matrix(calcdir, f'espf_{label}_{root}')
+            if vector is None:
+                continue
+            vector = np.asarray(vector, dtype=float).reshape(-1)
+            index = offsets[label] + root - 1
+            if vector.size == natom and 0 <= index < nstate:
+                charges[index] = vector
+                filled = True
+    if not filled:
+        method = str(getattr(config, 'method', '') or '').lower()
+        if method == 'hf':
+            vector = _load_matrix(calcdir, 'espf_0')
+            if vector is not None:
+                vector = np.asarray(vector, dtype=float).reshape(-1)
+                if vector.size == natom:
+                    charges[0] = vector
+                    filled = True
+    if not filled:
+        for root in range(1, nstate + 1):
+            vector = _load_matrix(calcdir, f'espf_{root}')
+            if vector is None:
+                continue
+            vector = np.asarray(vector, dtype=float).reshape(-1)
+            if vector.size == natom:
+                charges[root - 1] = vector
+                filled = True
+    if filled:
+        results['computed_charges'] = charges
+
+
+def _fill_resp(config, calcdir, results) -> None:
+    """Read post-embedding RESP/ESP-MK charges from the orbital JSON."""
+    if str(getattr(config, 'charge_fit', '') or '').lower() != 'resp':
+        return
+    path = os.path.join(calcdir, f'{config.project}.json')
+    if not os.path.exists(path):
+        return
+    try:
+        with open(path, 'r') as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return
+    charges = data.get('resp_charges')
+    if charges is None:
+        return
+    vector = np.asarray(charges, dtype=float).reshape(-1)
+    if vector.size != int(config.natom or 0):
+        return
+    results['computed_charges'] = np.repeat(
+        vector.reshape(1, -1), int(config.nstate or 1), axis=0)
 
 
 def _load_matrix(calcdir: str, filename: str):

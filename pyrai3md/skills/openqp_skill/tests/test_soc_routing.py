@@ -107,7 +107,7 @@ class TestProfileResolution(unittest.TestCase):
         # request: the message has to name the engine rule.
         self.assertEqual(
             resolve_profile('mrsf', 'energy gradient nac soc'),
-            'mrsf_soc_gradient')
+            'mrsf_all_in_one')
 
     def test_dynamics_jobtype_still_maps_to_the_dynamics_profile(self):
         self.assertEqual(resolve_profile('mrsf', 'md'),
@@ -229,11 +229,16 @@ class TestSpinOrbitRefusals(unittest.TestCase):
             _config('mrsf_soc', nac_type='nac')
         message = str(ctx.exception)
         self.assertIn('cannot be combined with NAC vectors', message)
-        self.assertIn('singlet fold', message)
+        self.assertIn('singlet-only', message)
 
-    def test_dosoc_counts_as_a_soc_request_for_the_refusal(self):
-        with self.assertRaises(ValueError):
+    def test_dosoc_counts_as_a_soc_request(self):
+        # OpenQP refuses NAC vectors whenever SOC/SSC is on, including the
+        # prop/data path; the skill refuses before writing a deck.
+        with self.assertRaises(ValueError) as ctx:
             _config('mrsf_nonadiabatic_dynamics', dosoc=1, nac_type='nac')
+        message = str(ctx.exception)
+        self.assertIn('cannot be combined with NAC vectors', message)
+        self.assertIn('nac_type=dcm', message)
 
     def test_couplings_without_a_second_ladder_are_refused(self):
         with self.assertRaises(ValueError) as ctx:

@@ -1,0 +1,39 @@
+# Multiscale composite control: ONIOM2 (OpenQP MRSF high + xTB low),
+# embedding=False, energy + gradient.
+# Topology: Dispatcher local / Workflow single / Calculator composite (3 tasks)
+# Run: pyrai3md multiscale_oniom2_openqp_no_embedding_sp.yaml
+#
+# The A/B control for multiscale_oniom2_openqp_embedding_sp: same geometry,
+# only molecule.embedding is off.  This file belongs to the multiscale_test
+# family (pmd_env.yaml).
+
+control:
+  title: multiscale_oniom2_openqp_no_embedding_sp_example
+  jobtype: energy gradient
+  theory: [openqp, xtb]
+  multiscale_type: oniom
+
+atoms: [O, H, H, O, H, H]
+coordinates:
+  - [1.0, 1.0, 1.0]
+  - [2.0, 1.0, 1.0]
+  - [1.0, 2.0, 1.0]
+  - [5.0, 5.0, 5.0]
+  - [6.0, 5.0, 5.0]
+  - [5.0, 6.0, 5.0]
+
+molecule:
+  charges: 0
+  multiplicity: 1
+  pbc: [0, 0, 0]
+  ci: [1]
+  spin: [0]
+  highlevel: [1, 2, 3]
+
+openqp:
+  method: mrsf
+  basis: sto-3g
+  functional: bhhlyp
+
+xtb:
+  method: gfn2

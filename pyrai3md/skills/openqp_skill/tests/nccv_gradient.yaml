@@ -1,0 +1,33 @@
+version: 1.0
+name: nccv_gradient_test
+
+# nc-CV-MRSF analytic gradient.  nccv=true writes [tdhf] type=nc-cv-mrsf;
+# the gradient is taken on the followed singlet root.
+
+input:
+  atoms: [O, H, H]
+  coordinates:
+    - [0.000000000, 0.000000000, 0.000000000]
+    - [0.772597940, 0.555677850, 0.000000000]
+    - [-0.773127700, 0.555677850, 0.000000000]
+  charges: 0
+  multiplicity: 1
+  nstate: 3
+  state_spin: [0, 0, 0]
+  profile: mrsf_gradient
+  method: mrsf
+  basis: 6-31g
+  functional: bhhlyp
+  target_states: [0]
+  nccv: true
+  execution_mode: local
+
+expected:
+  energy:
+    value: null
+    shape: [3]
+    tolerance: 1e-6
+  gradient:
+    value: null
+    shape: [3, 3, 3]
+    tolerance: 1e-6

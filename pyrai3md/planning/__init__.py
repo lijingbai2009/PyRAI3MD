@@ -17,6 +17,7 @@ Available capabilities:
 - hessian: Hessian matrix (d2E/dR2)
 - nac: Nonadiabatic coupling vectors
 - soc: Spin-orbit coupling matrix elements
+- ssc: Spin-spin coupling matrix elements (result-only until S/Q SHH)
 - dipole: Electric dipole moment
 - transition_dipole: Transition dipole moments
 - overlap: Wavefunction overlap

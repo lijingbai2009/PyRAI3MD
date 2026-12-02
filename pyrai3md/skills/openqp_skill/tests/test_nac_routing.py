@@ -136,22 +136,18 @@ class TestInputRouting(unittest.TestCase):
         self.assertNotIn('file2=', text)
         self.assertNotIn('nac=nacme', text)
 
-    def test_dcm_is_refused_before_the_input_is_built(self):
-        # `dcm` continues from the previous step's orbital json
-        # ([guess]file2, which the builder always emits for it), so a single
-        # calculation has nothing to continue from and the engine aborts
-        # (`guess.file2: Second restart file is set but does not exist` ->
-        # `mol object OQP.json does not exist`, rc=1; reproduced in isolation
-        # in the test environment for the retired `tddft_nonadiabatic_dynamics`
-        # case, round tmp_20261011_121148, whose earlier green came from an
-        # orbital json another case had left in the shared calcdir). Ruled
-        # unsupported at validation until the two-step mechanism has its own
-        # test -- the refusal names both the reason and the way out.
+    def test_dcm_is_accepted_for_the_dynamics_path(self):
+        # `dcm` continues from the previous step's geometry/orbitals.  The
+        # prop path now writes [input] system2 and [properties] nac=nacme.
         from pyrai3md.skills.openqp_skill.schema.validate import validate
 
-        with self.assertRaises(ValueError) as ctx:
-            validate(_config(nac_type='dcm'))
-        self.assertIn("nac_type 'dcm' is not supported", str(ctx.exception))
+        config = validate(_config(nac_type='dcm'))
+        wf = compile_workflow(config.calculation.profile,
+                              nac_type=config.calculation.nac_type)
+        text = build_input(config, wf)
+        self.assertIn('runtype=prop', text)
+        self.assertIn('nac=nacme', text)
+        self.assertIn('system2=', text)
 
 
 class TestParserStrictness(unittest.TestCase):

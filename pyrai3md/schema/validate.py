@@ -30,7 +30,7 @@ from ..utilities.lattice import parse_cell, validate_lattice
 
 # Basic jobtype options (freely composable, space-separated)
 BASIC_JOBTYPES = frozenset({
-    'energy', 'gradient', 'nac', 'soc', 'frequency', 'absorption',
+    'energy', 'gradient', 'nac', 'soc', 'ssc', 'frequency', 'absorption',
     'dipole', 'transition', 'hessian', 'num_freq', 'num_hess',
 })
 

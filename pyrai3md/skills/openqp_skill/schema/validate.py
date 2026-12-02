@@ -26,6 +26,7 @@ import os
 from .config import SkillConfig, Calculation, Environment
 from .method import AVAILABLE_METHOD
 from .method import PROFILE_METHOD_MAP
+from .method import PROFILE_TASK_MAP
 from .reference import AVAILABLE_BASIS
 from .reference import AVAILABLE_FUNCTIONALS
 from .reference import AVAILABLE_PROFILES
@@ -96,8 +97,19 @@ def soc_is_requested(calculation) -> bool:
     jobtype token. Both mean the same run.
     """
     profile = str(getattr(calculation, 'profile', '') or '').lower()
-    return profile in ('mrsf_soc', 'mrsf_soc_gradient') or bool(
-        getattr(calculation, 'dosoc', 0))
+    tokens = set(str(getattr(calculation, 'jobtype', '') or '').lower().split())
+    return (profile in ('mrsf_soc', 'mrsf_soc_gradient', 'mrsf_ssc')
+            or (profile == 'mrsf_all_in_one'
+                and ('soc' in tokens or 'ssc' in tokens))
+            or bool(getattr(calculation, 'dosoc', 0)))
+
+
+def ssc_is_requested(calculation) -> bool:
+    """True when this run asks for the SOC+SSC state interaction."""
+    profile = str(getattr(calculation, 'profile', '') or '').lower()
+    tokens = set(str(getattr(calculation, 'jobtype', '') or '').lower().split())
+    return profile == 'mrsf_ssc' or (
+        profile == 'mrsf_all_in_one' and 'ssc' in tokens)
 
 
 def is_two_manifold(calculation) -> bool:
@@ -107,8 +119,9 @@ def is_two_manifold(calculation) -> bool:
     gradient on the ladder the deck did not configure; the second case is
     why an explicit grad_t list also earns a triplet row in state_spin.
     """
-    return soc_is_requested(calculation) or bool(
-        getattr(calculation, 'grad_t', None))
+    return (soc_is_requested(calculation)
+            or ssc_is_requested(calculation)
+            or bool(getattr(calculation, 'grad_t', None)))
 
 
 def validate_soc(system, calculation) -> None:
@@ -157,47 +170,67 @@ def validate_soc(system, calculation) -> None:
             "rather than setting scf_type by hand." % (scf_type,))
 
     spins = [int(value) for value in (getattr(system, 'state_spin', None) or [])]
-    if 0 not in spins or 2 not in spins:
+    profile = str(getattr(calculation, 'profile', '') or '').lower()
+    tokens = set(str(getattr(calculation, 'jobtype', '') or '').lower().split())
+    ssc_on = ssc_is_requested(calculation)
+    explicit_soc = (profile in ('mrsf_soc', 'mrsf_soc_gradient')
+                    or (profile == 'mrsf_all_in_one' and 'soc' in tokens)
+                    or bool(getattr(calculation, 'dosoc', 0)))
+    if ssc_on and (0 not in spins or 4 not in spins):
+        raise ValueError(
+            "openqp: SSC is the singlet-quintet block of the state "
+            "interaction, so state_spin %r names no S-Q pair to couple. "
+            "Declare at least one singlet (0) and one quintet (4) row."
+            % (spins,))
+    if explicit_soc and (0 not in spins or 2 not in spins):
         raise ValueError(
             "openqp: spin-orbit coupling is the singlet-triplet block of the "
             "response, so state_spin %r names no pair to couple. Declare at "
             "least one singlet (0) and one triplet (2) row." % (spins,))
 
-    # A NAC of either flavour alongside SOC is refused by the engine: the
-    # analytic vector route answers the singlet fold only, and the numerical
-    # route would sweep 3N displacements once per ladder into scratch that has
-    # no ladder slot.  'dcm' (nacme) is refused by validate_method already,
-    # for a reason of its own (it reads the previous step's orbitals).
+    # OpenQP refuses properties.nac=nac whenever SOC/SSC is on: the analytic
+    # route is singlet-only and the numerical route has no per-manifold slot.
+    # nacme remains available on the prop path; a NAC vector needs SOC off.
     nac_type = str(getattr(calculation, 'nac_type', '') or '').lower()
-    if nac_type == 'nac':
+    coupling_on = soc_is_requested(calculation) or ssc_is_requested(calculation)
+    if nac_type == 'nac' and (coupling_on or profile not in (
+            'mrsf_all_in_one', 'mrsf_nonadiabatic_dynamics')):
         raise ValueError(
-            "openqp: spin-orbit coupling cannot be combined with NAC vectors. "
-            "OpenQP computes the analytic couplings for the singlet fold only "
-            "and its numerical route would run one 3N displacement sweep per "
-            "spin ladder into scratch that has no ladder slot, so a run asking "
-            "for both is refused before it starts. Drop the nac request to keep "
-            "SOC, or drop SOC and take the NAC vectors on runtype=data.")
+            "openqp: spin-orbit/spin-spin coupling cannot be combined with "
+            "NAC vectors; OpenQP refuses properties.nac=nac whenever SOC/SSC "
+            "is on (its analytic route is singlet-only). Use nac_type=dcm "
+            "(nacme on the prop path with previous-step geometry), or drop "
+            "one of the two couplings.")
 
-    # Ladder sizes.  OpenQP sizes each ladder from nstate_s / nstate_t and
-    # falls back on [tdhf] nstate when unset, and it only measures a ladder
-    # that carries a gradient request -- a ladder with no request is still
-    # what sets the socme row count (nstate_s * nstate_t * 3), so a size that
-    # contradicts the declared states has to be caught here.
+    # Ladder sizes.  OpenQP sizes each ladder from nstate_s / nstate_t /
+    # nstate_q and falls back on [tdhf] nstate when unset; a declared state
+    # needs a converged root in its ladder.
     declared_s = spins.count(0)
     declared_t = spins.count(2)
+    declared_q = spins.count(4)
     nstate_s = int(getattr(system, 'nstate_s', 0) or 0)
     nstate_t = int(getattr(system, 'nstate_t', 0) or 0)
-    for name, size, declared in (('nstate_s', nstate_s, declared_s),
-                                 ('nstate_t', nstate_t, declared_t)):
+    nstate_q = int(getattr(system, 'nstate_q', 0) or 0)
+    checks = [('nstate_s', nstate_s, declared_s)]
+    if explicit_soc or declared_t:
+        checks.append(('nstate_t', nstate_t, declared_t))
+    if ssc_on or declared_q:
+        checks.append(('nstate_q', nstate_q, declared_q))
+    for name, size, declared in checks:
         if size and size < declared:
             raise ValueError(
                 "openqp: %s = %d converges fewer roots than state_spin "
                 "declares for that ladder (%d). Every declared state needs a "
                 "row; raise %s or drop the state." % (name, size, declared, name))
-    for name, roots, size in (('grad_s', getattr(calculation, 'grad_s', None),
-                               nstate_s or declared_s),
-                              ('grad_t', getattr(calculation, 'grad_t', None),
-                               nstate_t or declared_t)):
+    grad_checks = [('grad_s', getattr(calculation, 'grad_s', None),
+                    nstate_s or declared_s)]
+    if explicit_soc or declared_t:
+        grad_checks.append(('grad_t', getattr(calculation, 'grad_t', None),
+                            nstate_t or declared_t))
+    if ssc_on or declared_q:
+        grad_checks.append(('grad_q', getattr(calculation, 'grad_q', None),
+                            nstate_q or declared_q))
+    for name, roots, size in grad_checks:
         for root in roots or []:
             if int(root) > size:
                 raise ValueError(
@@ -256,6 +289,7 @@ def validate_method(data: dict) -> dict:
     profile = data['profile'].lower()
     method = data['method'].lower()
     basis = data['basis'].lower().replace(' ', '')
+    basis_segments = [segment for segment in basis.split(';') if segment]
     functional = data['functional'].lower().replace(' ', '')
 
     if profile not in AVAILABLE_PROFILES:
@@ -264,8 +298,12 @@ def validate_method(data: dict) -> dict:
     if method not in AVAILABLE_METHOD:
         raise ValueError(f"Unsupported method: {method}")
 
-    if basis not in AVAILABLE_BASIS:
-        raise ValueError(f"Unsupported basis: {basis}")
+    if not basis_segments:
+        raise ValueError("basis must not be empty")
+    for segment in basis_segments:
+        if segment not in AVAILABLE_BASIS:
+            raise ValueError(
+                f"Unsupported basis: {segment} (in '{basis}')")
 
     if functional not in AVAILABLE_FUNCTIONALS:
         raise ValueError(f"Unsupported functional: {functional}")
@@ -299,27 +337,42 @@ def validate_method(data: dict) -> dict:
     if method in ('tddft', 'mrsf') and not functional:
         raise ValueError(f"Method '{method}' requires a functional.")
 
-    # NAC vector support: OpenQP only computes NAC vectors for the
-    # mrsf method (check_nac_input exits on hf and non-mrsf tdhf).
-    nac_type = data.get('nac_type', '')
-    # `dcm` asks OpenQP to read the PREVIOUS step's orbitals (through
-    # [guess]file2, which the builder always emits for it) in order to build
-    # the MO overlap. A single calculation has no previous step of its own, so
-    # the engine aborts -- `guess.file2: Second restart file is set but does
-    # not exist` then `mol object OQP.json does not exist`, rc=1 (reproduced
-    # in isolation in the test environment for the retired
-    # `tddft_nonadiabatic_dynamics` case, round tmp_20261011_121148; it had
-    # only ever 'passed' by finding an orbital json another case left in the
-    # shared calcdir). Refused by name here until the two-step mechanism has a
-    # real test to be opened against.
-    if nac_type == 'dcm':
+    nccv = bool(data.get('nccv'))
+    if nccv and method != 'mrsf':
         raise ValueError(
-            "openqp: nac_type 'dcm' is not supported for a single "
-            "calculation -- it continues from the previous step's orbital "
-            "json ([guess]file2) and nothing produces one in a one-shot run; "
-            "take the dynamics path that writes a previous step before "
-            "requesting it, or use nac_type 'nac' for a numerical NAC vector "
-            "on a single state pair.")
+            "nccv=true selects nc-cv-mrsf, which is an mrsf method; "
+            "got method='%s'." % method)
+
+    scal_rel = int(data.get('scal_rel', 0) or 0)
+    if scal_rel not in (0, 1, 2, 3):
+        raise ValueError(
+            "scal_rel must be 0 (none), 1 (DKH1), 2 (DKH2) or 3 (X2C); "
+            "got %r." % (scal_rel,))
+    tokens = set(str(data.get('jobtype', '') or '').lower().split())
+    if scal_rel and (tokens & {'gradient', 'nac', 'md', 'optimize',
+                               'nonadiabatic_dynamics'}):
+        raise ValueError(
+            "OpenQP does not provide analytic gradients/NAC when scal_rel>0 "
+            "(DKH/X2C); use scal_rel=0 for a derivative run.")
+    if scal_rel == 3:
+        ecp_markers = ('-pp', 'def2-ecp', 'lanl2dz', 'stuttgart-rlc')
+        if any(any(marker in segment for marker in ecp_markers)
+               for segment in basis_segments):
+            raise ValueError(
+                "X2C + ECP is not available; use DKH2 (scal_rel=2) with the "
+                "matching SO-ECP basis, or an all-electron X2C basis.")
+
+    # NAC support: OpenQP computes numerical NAC vectors for mrsf.
+    nac_type = data.get('nac_type', '')
+    # `dcm` (NACME) continues from the previous step's geometry/orbitals.
+    # The prop/data all-in-one path and the dynamics path write that
+    # previous step; a one-shot *_nac profile has no such step.
+    if nac_type == 'dcm' and profile not in ('mrsf_all_in_one',
+                                            'mrsf_nonadiabatic_dynamics'):
+        raise ValueError(
+            "openqp: nac_type 'dcm' needs a previous step; use the prop/data "
+            "all-in-one path or the dynamics profile that writes one, or "
+            "nac_type 'nac' for a numerical NAC vector.")
     if method != 'mrsf' and nac_type == 'nac' and profile.endswith(('_nac', '_nonadiabatic_dynamics')):
         raise ValueError(
             f"OpenQP supports NAC vector calculations only for the "
@@ -342,16 +395,13 @@ def validate_environment(data: dict) -> dict:
     dict
         Updated configuration with validated environment.
     """
-    openqp_path = data.get('openqp_path', '')
     thread = data['thread']
     scratch_path = data.get('scratch_path', '')
     use_mpi = data.get('use_mpi', False)
     nproc = data.get('openqp_nproc', 1)
 
-    # Check OpenQP installation path
-    if openqp_path and not os.path.isdir(openqp_path):
-        raise ValueError(f"OpenQP path does not exist: {openqp_path}")
-
+    # The OpenQP install root is no longer a skill setting: the `openqp`
+    # command resolves liboqp from the active interpreter's site-packages.
     # The thread count is not checked here (#306): the machine this run
     # lands on is not the one that parsed the input, and oversubscription
     # is allowed, so the framework does the arithmetic and warns instead
@@ -390,6 +440,9 @@ def _profile_to_task(profile: str) -> str:
     str
         Task name like 'energy'.
     """
+    mapped = PROFILE_TASK_MAP.get(profile)
+    if mapped:
+        return mapped
     parts = profile.split('_', 1)
     if len(parts) == 2:
         task = parts[1]

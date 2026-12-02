@@ -28,6 +28,8 @@ The skill exposes the following profiles. A profile fixes the method and the set
 | mrsf_nac | nonadiabatic_coupling | mrsf |
 | mrsf_soc | soc_coupling | mrsf |
 | mrsf_soc_gradient | soc_coupling | mrsf |
+| mrsf_ssc | ssc_coupling | mrsf |
+| mrsf_all_in_one | soc_coupling | mrsf |
 | mrsf_geometry_optimization | geometry_optimization | mrsf |
 | mrsf_nonadiabatic_dynamics | nonadiabatic_dynamics | mrsf |
 | mrsf_frequency | vibrational_frequency | mrsf |
@@ -43,7 +45,6 @@ The keywords, default values, and short descriptions are listed below. A † mar
 | project | openqp_calc | Sets the file stem of the run. The skill writes &lt;project&gt;.xyz and &lt;project&gt;.inp and reads &lt;project&gt;.out and &lt;project&gt;.json from the same directory… |
 | profile | tddft_energy | Selects the OpenQP profile, and with it the runtype, the input sections and the method. The 17 profiles are hf_energy, hf_gradient… |
 | openqp_project | OQP | Sets the project name in the framework spelling of the section. A non-empty value takes precedence over project, is exported as OPENQP_PROJECT and… |
-| openqp_path | '' | Names the OpenQP installation root. The run script exports it as OPENQP_ROOT and prepends $OPENQP_ROOT/lib to LD_LIBRARY_PATH, and a path that does… |
 | use_mpi | false | Chooses the launch mode. false runs openqp with --nompi and uses OpenMP threads only, and true launches the job with mpirun and starts openqp_nproc… |
 | mpi_command | '' | Overrides the launcher prefix of an MPI run, for example mpiexec -n 4. An empty value lets the script build mpirun -n &lt;openqp_nproc&gt;; the default is… |
 | openqp_nproc | 1 | Sets the number of MPI ranks, passed as -n to the launcher and, in slurm mode, as #SBATCH --ntasks. It is the only rank spelling this skill accepts… |
@@ -72,7 +73,10 @@ The keywords, default values, and short descriptions are listed below. A † mar
 | dosoc | 0 | Requests spin-orbit coupling for the MRSF response, the request side of the framework &md dosoc flag. 1 selects the two-manifold run that solves the… |
 | nstate_s | 0 | Sizes the singlet ladder of a two-manifold run through [tdhf] nstate_s. 0 means the value is derived from state_spin, and a non-zero value must cover… |
 | nstate_t | 0 | Sizes the triplet ladder of a two-manifold run through [tdhf] nstate_t. 0 means the value is derived from state_spin, and a non-zero value must cover… |
-| scal_rel | 0 | Sets the scalar-relativistic DKH order of the reference, written only when it differs from OpenQP's default. 0 keeps that default; the default is 0. |
+| nstate_q | 0 | Sizes the quintet ladder of an SSC run through [tdhf] nstate_q. 0 derives it from state_spin rows with 2S=4. |
+| nccv | false | Selects nc-CV-MRSF; true writes [tdhf] type=nc-cv-mrsf (full alias) on every response driver, including SOC/SSC/prop/data. |
+| charge_fit | espf | Chooses the post-embedding charge fit: espf reads the QM/MM q_qm; resp writes scf_prop=resp and reads resp_charges. Never the embedding source. |
+| scal_rel | 0 | Sets the scalar-relativistic Hamiltonian: 0 none, 1 DKH1, 2 DKH2, 3 X2C. >0 disables analytic gradients/NAC; X2C+ECP is unavailable; SO-ECP attaches automatically with a matching ECP basis. |
 | opt_maxit | 100 | Limits the geometry optimization cycles through [optimize] maxit; the default is 100. |
 | opt_optimizer | bfgs | Selects the native optimizer written as [optimize] optimizer; the default is bfgs. |
 | opt_rmsd_grad | 0.0001 | Sets the RMS gradient threshold of the optimization through [optimize] rmsd_grad, in Hartree/Bohr; the default is 1e-4. |
@@ -106,11 +110,9 @@ Full descriptions for all available keywords are summarized below.
 
 **project** - Sets the file stem of the run. The skill writes &lt;project&gt;.xyz and &lt;project&gt;.inp and reads &lt;project&gt;.out and &lt;project&gt;.json from the same directory; the fixed-name export files carry no stem. The default is openqp_calc.
 
-**profile** - Selects the OpenQP profile, and with it the runtype, the input sections and the method. The 17 profiles are hf_energy, hf_gradient, hf_geometry_optimization, hf_frequency, tddft_energy, tddft_gradient, tddft_geometry_optimization, tddft_nonadiabatic_dynamics, tddft_frequency, mrsf_energy, mrsf_gradient, mrsf_nac, mrsf_soc, mrsf_soc_gradient, mrsf_geometry_optimization, mrsf_nonadiabatic_dynamics and mrsf_frequency; the default is tddft_energy.
+**profile** - Selects the OpenQP profile, and with it the runtype, the input sections and the method. The 19 profiles are hf_energy, hf_gradient, hf_geometry_optimization, hf_frequency, tddft_energy, tddft_gradient, tddft_geometry_optimization, tddft_nonadiabatic_dynamics, tddft_frequency, mrsf_energy, mrsf_gradient, mrsf_nac, mrsf_soc, mrsf_soc_gradient, mrsf_ssc, mrsf_all_in_one, mrsf_geometry_optimization, mrsf_nonadiabatic_dynamics and mrsf_frequency; the default is tddft_energy.
 
 **openqp_project** - Sets the project name in the framework spelling of the section. A non-empty value is copied onto project and exported as OPENQP_PROJECT, and because the log is always $OPENQP_PROJECT.log, the orbital json is always $OPENQP_PROJECT.json and the automatic continuation follows that fixed name. The default is OQP.
-
-**openqp_path** - Names the OpenQP installation root. The run script exports it as OPENQP_ROOT and prepends $OPENQP_ROOT/lib to LD_LIBRARY_PATH ahead of the MKL and GCC directories, so an installation that ships its own libraries resolves them. The openqp executable itself is looked for in PATH, not under this root, and a path that does not exist is refused at validation. The default is empty.
 
 **use_mpi** - Chooses the launch mode. false runs openqp with --nompi and uses OpenMP threads only, and true launches the job with mpirun and starts openqp_nproc ranks; the default is false.
 
@@ -162,13 +164,21 @@ Full descriptions for all available keywords are summarized below.
 
 **nac_bp** - Asks for the branching-plane quantities of a NAC vector run through [nac] bp. The flag rides in the same section as nac_dt and nac_dx and is only written for a runtype=nac run. The default is true.
 
-**dosoc** - Requests spin-orbit coupling, the framework spelling of &md dosoc carried into the skill section. 1 selects the two-manifold run: the singlet and triplet ladders are solved and coupled, and nstate_s and nstate_t size them. 0 leaves the run single-manifold. A spin-orbit run needs method mrsf, at least one singlet and one triplet row, and refuses every NAC flavour, because the analytic vector route answers the singlet fold only. The default is 0.
+**dosoc** - Requests spin-orbit coupling, the framework spelling of &md dosoc carried into the skill section. 1 selects the two-manifold run: the singlet and triplet ladders are solved and coupled, and nstate_s and nstate_t size them. 0 leaves the run single-manifold. A spin-orbit run needs method mrsf and at least one singlet and one triplet row. NAC vectors cannot join SOC/SSC: OpenQP refuses properties.nac=nac whenever SOC/SSC is on (the analytic route is singlet-only). The prop/data path can carry nacme (nac_type=dcm) with previous-step geometry, or the NAC request can be dropped. SSC uses state_spin rows with 2S=4 and is requested by the ssc jobtype/`ssc=true`. The default is 0.
 
 **nstate_s** - Sizes the singlet ladder of a two-manifold run, written as [tdhf] nstate_s. 0 derives the size from the declared singlet rows of state_spin, and a non-zero value must cover them. The state list is sorted by spin, so singlets come first; the default is 0.
 
 **nstate_t** - Sizes the triplet ladder of a two-manifold run, written as [tdhf] nstate_t. 0 derives the size from the declared triplet rows of state_spin, and a non-zero value must cover them. Triplet states follow the singlets in the sorted state list; the default is 0.
 
-**scal_rel** - Sets the scalar-relativistic DKH order of the reference, written only when it differs from OpenQP's default. 0 keeps that default; the default is 0.
+**nstate_q** - Sizes the quintet ladder of an SSC run, written as [tdhf] nstate_q. 0 derives the size from the declared state_spin rows with 2S=4. Quintet states follow the singlets and triplets in the sorted state list; the default is 0.
+
+**nccv** - Selects nc-CV-MRSF. true writes [tdhf] type=nc-cv-mrsf, whose alias expansion enables the full CV/nc kernel set (cv_full, nc_kernel, nc_spc, cv_nc_qkernel, cv_nc_pqkernel) on every response driver, including SOC/SSC/prop/data. A NAC request under nccv=true uses the numerical-overlap route and returns nacme/dcme (without the c-cv contribution), not a NAC vector. false keeps plain mrsf. There are no separate nc/cv keywords; only method=mrsf accepts it.
+
+**charge_fit** - Chooses how the environment-polarized QM charges are reported. espf (default) reads the per-state espf_<ladder>_<root> files; resp writes [properties] scf_prop=resp and reads resp_charges from the orbital JSON after the embedded SCF. RESP is a charge fit, never the embedding source; it is currently available on paths that call compute_scf_prop (the embedded energy/gradient driver).
+
+**QM/MM embedding** - With qmmm_flag=true, an external MM engine supplies either point charges (charge rows [x,y,z,q], Angstrom/e) or the potential/field (field rows [V,Ex,Ey,Ez], a.u.) through [qmmm] external_field. The skill writes the JSON and the [qmmm] section; OpenQP embeds the reference SCF and the requested gradient. The prop/data flow derives its ladders from nstate_s/t/q, grad_s/t/q and soc/ssc (multiplicity only names the unlabelled ladder) and differentiates every requested ladder; QM/MM shares one embedded reference SCF and writes grad_<ladder>_<root>, energies_<ladder> and espf_<ladder>_<root>. A standalone QM/MM energy or gradient writes its embedded ground-state charges as espf_0; the skill maps it to computed_charges[0]. Every QM/MM path is espf-only: OpenQP writes no qmmm.json, and the skill reads no qmmm.json. NACME's numerical overlap remains gas-phase. SSC embedding is single-point only.
+
+**scal_rel** - Sets the scalar-relativistic Hamiltonian: 0 none, 1 DKH1, 2 DKH2, 3 X2C (spin-free, one-step). It is written to [scf] scal_rel only when non-zero. scal_rel>0 disables analytic gradients/NAC in OpenQP, X2C+ECP is unavailable, and SO-ECP attaches automatically when a matching core-removing ECP basis is used. The default is 0.
 
 **opt_maxit** - Limits the geometry optimization cycles through [optimize] maxit; the default is 100.
 
@@ -218,7 +228,7 @@ Full descriptions for all available keywords are summarized below.
 
 **kpoint** - Framework keyword; the skill receives it from &MOLECULE and &MD. See [Section 5.2](05-02-system-molecule.html).
 
-The skill runs the openqp command and never imports pyoqp, so the installation must provide that executable in PATH; openqp_path only exports OPENQP_ROOT and its lib directory. Every run writes &lt;project&gt;.xyz and &lt;project&gt;.inp and then reads the fixed-name export files energies, grad_&lt;i&gt;, nacme, dcme, nac_&lt;i&gt;_&lt;j&gt;, opt.xyz, opt_status.txt, &lt;project&gt;.hess.json and socme.
+The skill runs the openqp command and never imports pyoqp, so the installation must provide that executable in PATH. The current package resolves liboqp from the active interpreter's site-packages; no OPENQP_ROOT is needed, and dependency library exports remain in the skill shell list. Every run writes &lt;project&gt;.xyz and &lt;project&gt;.inp and then reads the fixed-name export files energies, grad_&lt;i&gt;, nacme, dcme, nac_&lt;i&gt;_&lt;j&gt;, opt.xyz, opt_status.txt and socme. A frequency run sets [properties] export=false and reads the hess/frequency_modes block from &lt;project&gt;.json (the older &lt;project&gt;.hess.json sidecar is a fallback); this avoids the engine's IR/Raman child writing to /dev/energies.
 
 The exchange-correlation family is closed. functional takes the libxc names bhhlyp, b3lyp, b3lyp5, pbe, pbe0, bp86, blyp, b97, b97m, m06, wb97, wb97x or cam-b3lyp, hf takes none, and any other name is refused instead of being handed to the engine. The response type is limited to TDA and RPA for tddft.
 

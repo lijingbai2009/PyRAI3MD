@@ -55,19 +55,25 @@ class WorkflowGraph:
 
     def __init__(self, profile: str, sections: list, runtype: str,
                  is_nac_profile: bool = False, is_soc: bool = False,
-                 two_manifold: bool = False, nac_vectors: bool = False):
+                 is_ssc: bool = False, two_manifold: bool = False,
+                 nac_vectors: bool = False, gradient: bool = False,
+                 has_nac: bool = False):
         self.profile = profile
         self.sections = sections
         self.runtype = runtype
         self.is_nac_profile = is_nac_profile
         self.is_soc = is_soc
+        self.is_ssc = is_ssc
         self.two_manifold = two_manifold
         self.nac_vectors = nac_vectors
+        self.gradient = gradient
+        self.has_nac = has_nac
 
     def __repr__(self):
         return (f"WorkflowGraph(profile='{self.profile}', sections={self.sections}, "
                 f"runtype='{self.runtype}', is_soc={self.is_soc}, "
-                f"two_manifold={self.two_manifold})")
+                f"is_ssc={self.is_ssc}, two_manifold={self.two_manifold}, "
+                f"gradient={self.gradient}, has_nac={self.has_nac})")
 
     def has_section(self, section_name: str) -> bool:
         """Check if a section is in the workflow.

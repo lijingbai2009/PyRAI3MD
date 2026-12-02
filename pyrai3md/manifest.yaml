@@ -42,7 +42,7 @@ units:
   gradient: hartree/bohr
   stress: hartree/bohr^3
 
-capabilities: [energy, gradient, hessian, nac, soc, dipole, transition_dipole,
+capabilities: [energy, gradient, hessian, nac, soc, ssc, dipole, transition_dipole,
               overlap, stress, field, qmmm]
 
 workflows:

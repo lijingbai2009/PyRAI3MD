@@ -28,6 +28,7 @@ _DEPENDENCIES = {
     'hessian': ['energy', 'gradient'],
     'nac': ['energy'],
     'soc': ['energy'],
+    'ssc': ['energy'],
     'dipole': ['energy'],
     'transition_dipole': ['energy'],
     'overlap': ['energy'],
@@ -82,7 +83,7 @@ _BASIC_CAPABILITIES = frozenset({'energy', 'gradient', 'stress',
 
 # Advanced capabilities subject to multi-backend scoping
 _ADVANCED_CAPABILITIES = frozenset({
-    'nac', 'soc', 'overlap', 'dipole', 'transition_dipole', 'hessian',
+    'nac', 'soc', 'ssc', 'overlap', 'dipole', 'transition_dipole', 'hessian',
 })
 
 

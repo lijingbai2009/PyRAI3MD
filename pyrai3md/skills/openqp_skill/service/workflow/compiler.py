@@ -27,7 +27,9 @@ from .graph import WorkflowGraph
 
 
 def compile_workflow(profile: str, nac_type: str = 'ktdc',
-                     is_soc: bool = False, has_grad_t: bool = False) -> WorkflowGraph:
+                     is_soc: bool = False, is_ssc: bool = False,
+                     has_grad: bool = False, has_nac: bool = False,
+                     has_grad_t: bool = False) -> WorkflowGraph:
     """Compile a workflow graph from a profile name.
 
     Parameters
@@ -67,37 +69,48 @@ def compile_workflow(profile: str, nac_type: str = 'ktdc',
     if profile not in PROFILE_SECTION_MAP:
         raise ValueError(f"Unknown profile: {profile}")
 
-    sections = PROFILE_SECTION_MAP[profile]
+    sections = list(PROFILE_SECTION_MAP[profile])
     runtype = PROFILE_RUNTYPE_MAP[profile]
-    is_nac_profile = profile in NAC_PROFILES
+    is_nac_profile = profile in NAC_PROFILES or has_nac
+    # A dynamics/NAC profile that names the coupling route carries the
+    # coupling channel even when the jobtype spelling is only 'md'.
+    if is_nac_profile and nac_type in ('nac', 'dcm') \
+            and PROFILE_RUNTYPE_MAP[profile] in ('data', 'prop'):
+        has_nac = True
 
     # nacme (dcm) needs the MO-overlap path: inside a *_nac profile it
-    # switches runtype=nac to prop; inside a *_nonadiabatic_dynamics
-    # profile it switches the default data path (per-step energies +
-    # gradients for the framework kTDC integrator) to prop.
+    # switches runtype=nac to prop; inside a *_nonadiabatic_dynamics or
+    # all-in-one profile it switches the default data path to prop.
     if is_nac_profile and nac_type == 'dcm':
         runtype = 'prop'
 
-    # Numerical NAC vectors on the data path: compute_data calls the NAC
-    # driver when [properties] asks for them, and the driver reads the
-    # displacement control from the [nac] section, which the dynamics
-    # profile does not carry by default.
-    nac_vectors = (is_nac_profile and nac_type == 'nac'
-                   and runtype == 'data' and not is_soc)
+    # Numerical NAC vectors on the data/prop path: compute_data calls the
+    # NAC driver when [properties] asks for them, and the driver reads the
+    # displacement control from the [nac] section, which the profiles do
+    # not carry by default.  OpenQP refuses NAC vectors whenever SOC/SSC is
+    # on; validation rejects that combination before this compiler runs.
+    nac_vectors = (has_nac and nac_type == 'nac'
+                   and runtype in ('data', 'prop'))
     if nac_vectors and 'nac' not in sections:
-        sections = list(sections) + ['nac']
+        sections = sections + ['nac']
 
     # The data path carries no NAC keyword or [nac] section unless it is
     # taking vectors.
     if runtype == 'data' and not nac_vectors and 'nac' in sections:
         sections = [s for s in sections if s != 'nac']
 
+    gradient = has_grad or profile.endswith(
+        ('_gradient', '_nonadiabatic_dynamics', '_geometry_optimization'))
+
     return WorkflowGraph(
         profile=profile,
         sections=sections,
         runtype=runtype,
         is_nac_profile=is_nac_profile,
-        is_soc=is_soc,
-        two_manifold=is_soc or has_grad_t,
+        is_soc=is_soc or is_ssc,
+        is_ssc=is_ssc,
+        two_manifold=is_soc or is_ssc or has_grad_t,
         nac_vectors=nac_vectors,
+        gradient=gradient,
+        has_nac=has_nac,
     )

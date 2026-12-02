@@ -1,0 +1,41 @@
+version: 1.0
+name: all_in_one_test
+
+# One prop/data run with energy + gradient + SOC + SSC.  The S-Q pair is
+# the SSC channel and the S-T pairs are SOC.  NAC vectors cannot join this
+# combination: OpenQP refuses properties.nac=nac whenever SOC/SSC is on
+# (the analytic route is singlet-only); the separate mrsf_nac case covers
+# the vector channel without SOC.
+
+input:
+  atoms: [O, H, H]
+  coordinates:
+    - [0.000000000, 0.000000000, 0.000000000]
+    - [0.772597940, 0.555677850, 0.000000000]
+    - [-0.773127700, 0.555677850, 0.000000000]
+  charges: 0
+  multiplicity: 1
+  nstate: 5
+  state_spin: [0, 0, 2, 2, 4]
+  coupling: [[0, 1], [0, 2], [1, 3], [0, 4], [2, 4]]
+  profile: mrsf_all_in_one
+  jobtype: energy gradient soc ssc
+  method: mrsf
+  basis: 6-31g
+  functional: bhhlyp
+  target_states: [0, 1, 2, 3]
+  execution_mode: local
+
+expected:
+  energy:
+    value: null
+    shape: [5]
+    tolerance: 1e-6
+  gradient:
+    value: null
+    shape: [5, 3, 3]
+    tolerance: 1e-6
+  soc:
+    shape: [2]
+  ssc:
+    shape: [1]

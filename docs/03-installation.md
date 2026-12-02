@@ -80,7 +80,7 @@ Engine modules and the site base environment are loaded by the skill, not the fr
 | molcas | OpenMolcas tree with pymolcas in it | molcas_path | Needs the site module that declares the base directory. |
 | bagel | BAGEL tree with $BAGEL/bin/BAGEL and its library variables | bagel_path | The library variables are exported in the shell list. |
 | orca | ORCA 5.0 or newer with an orca executable | orca_path | A parallel build also names its MPI library. |
-| openqp | An openqp command in PATH, or OPENQP_ROOT | openqp_path | An MPI launcher only with use_mpi. |
+| openqp | An openqp command in PATH (it resolves liboqp from site-packages) | none | No OPENQP_ROOT; dependency library exports go in the shell list. An MPI launcher only with use_mpi. |
 | xtb | An xTB tree, the binary, or xtb in PATH | xtb_path | Threads and memory are separate keys. |
 | cp2k | A CP2K installation with an executable | cp2k_path | cp2k_exe overrides it; setup_script is sourced first. |
 | lammps | A LAMMPS tree, the binary, or lmp in PATH | lammps_path | The launch directory must hold a topology file. |

@@ -38,10 +38,10 @@ TRAINING_UNITS = {
 _PROJECT_FIELDS = ('openqp_project',)
 
 
-# Fields whose validation checks the engine installation or creates a
-# scratch directory. A read run touches neither, so they are cleared
-# before the skill's own schema pipeline runs.
-_ENGINE_FIELDS = ('openqp_path', 'scratch_path')
+# Fields whose validation creates a scratch directory. A read run does
+# not create one, so it is cleared before the skill's own schema pipeline
+# runs.
+_ENGINE_FIELDS = ('scratch_path',)
 
 
 def prepare_config(config):

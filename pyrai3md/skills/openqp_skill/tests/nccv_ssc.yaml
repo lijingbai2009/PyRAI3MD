@@ -1,0 +1,34 @@
+version: 1.0
+name: nccv_ssc_test
+
+# nc-CV-MRSF SOC + SSC single point (runtype=ssc).  One singlet and one
+# quintet; sscme holds ns * nq * 5 rows and is collapsed to one S-Q value.
+# nccv=true uses [tdhf] type=nc-cv-mrsf; the current branch enables the full
+# nc-CV kernel set in the SSC property run.
+
+input:
+  atoms: [O, H, H]
+  coordinates:
+    - [0.000000000, 0.000000000, 0.000000000]
+    - [0.772597940, 0.555677850, 0.000000000]
+    - [-0.773127700, 0.555677850, 0.000000000]
+  charges: 0
+  multiplicity: 1
+  nstate: 2
+  state_spin: [0, 4]
+  coupling: [[0, 1]]
+  profile: mrsf_ssc
+  method: mrsf
+  basis: 6-31g
+  functional: bhhlyp
+  target_states: [0, 1]
+  nccv: true
+  execution_mode: local
+
+expected:
+  energy:
+    value: null
+    shape: [2]
+    tolerance: 1e-6
+  ssc:
+    shape: [1]

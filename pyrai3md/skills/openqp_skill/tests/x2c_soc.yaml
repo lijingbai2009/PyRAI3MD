@@ -1,0 +1,32 @@
+version: 1.0
+name: x2c_soc_test
+
+# X2C scalar-relativistic SOC single point (scal_rel=3).  No derivative is
+# requested: OpenQP disables analytic gradients/NAC when scal_rel>0.
+
+input:
+  atoms: [O, H, H]
+  coordinates:
+    - [0.000000000, 0.000000000, 0.000000000]
+    - [0.772597940, 0.555677850, 0.000000000]
+    - [-0.773127700, 0.555677850, 0.000000000]
+  charges: 0
+  multiplicity: 1
+  nstate: 4
+  state_spin: [0, 0, 2, 2]
+  coupling: [[0, 2], [1, 3]]
+  profile: mrsf_soc
+  method: mrsf
+  basis: x2c-tzvpall
+  functional: bhhlyp
+  target_states: [0, 1]
+  scal_rel: 3
+  execution_mode: local
+
+expected:
+  energy:
+    value: null
+    shape: [4]
+    tolerance: 1e-6
+  soc:
+    shape: [2]

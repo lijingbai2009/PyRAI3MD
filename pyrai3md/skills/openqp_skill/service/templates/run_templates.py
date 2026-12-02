@@ -93,11 +93,12 @@ def _build_env_block(config) -> str:
     """Build the shared environment export block for run scripts.
 
     OPENQP_PROJECT fixes the input/log/orbital-json/export file
-    names; OPENQP_ROOT points to the OpenQP installation root when
-    openqp_path is set, and $OPENQP_ROOT/lib is prepended to
-    LD_LIBRARY_PATH. The 'openqp' command itself is expected in
-    PATH after a proper OpenQP installation. The runner has already
-    chdir'd into calcdir, so no separate workdir is needed.
+    names. The 'openqp' command is expected in PATH after a proper
+    OpenQP installation and resolves liboqp from the active
+    interpreter's site-packages; there is no install-root export.
+    Dependency library exports stay in the skill `shell` block. The
+    runner has already chdir'd into calcdir, so no separate workdir
+    is needed.
 
     Parameters
     ----------
@@ -110,7 +111,6 @@ def _build_env_block(config) -> str:
         Environment export lines for the run script.
     """
     project = config.project
-    openqp_path = config.openqp_path
     num_thread = config.thread
 
     lines = []
@@ -120,12 +120,6 @@ def _build_env_block(config) -> str:
         lines.append(shell_setup.rstrip('\n'))
         lines.append('')
     lines.append(f"export OPENQP_PROJECT={project}")
-    if openqp_path:
-        lines.append(f"export OPENQP_ROOT={openqp_path}")
-        lines.append(
-            "export LD_LIBRARY_PATH="
-            "$OPENQP_ROOT/lib:$MKL_LIB:$GCC_LIB:$LD_LIBRARY_PATH"
-        )
     lines.append(f"export OMP_NUM_THREADS={num_thread}")
 
     lines.append("")

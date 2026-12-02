@@ -30,7 +30,10 @@ from .config import (SkillConfig, Config, _normalize_shell,
 # Retired compute-resource spellings (#306). `thread` is what a
 # standalone input writes and what this skill reads; `openqp_thread` is
 # what the framework forwards from the openqp section. `openqp_nproc` is
-# the only rank-count spelling this skill takes (#427).
+# the only rank-count spelling this skill takes (#427). `openqp_path` is
+# not listed: it is removed from the schema (#496) and an old value is
+# simply filtered out, because the current package resolves liboqp from
+# the active interpreter's site-packages.
 #
 # `hess_thread` and `nac_thread` (#147) join the list at #426. They wrote
 # `[hess]nproc` / `[nac]nproc`, and OpenQP reads those only when the run is
@@ -184,5 +187,3 @@ def build_config(raw_config: Any) -> SkillConfig:
 
     # SkillConfig.__init__ auto-routes flat kwarg to submodels
     return SkillConfig(**filtered)
-
-
