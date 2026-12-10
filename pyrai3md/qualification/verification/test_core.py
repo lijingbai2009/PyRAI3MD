@@ -486,6 +486,20 @@ class TestR4aCenterDataInterface(unittest.TestCase):
         with self.assertRaises(CenterPlanError):
             state.center(0)
 
+    def test_c1_current_state_write_updates_active_configuration(self):
+        # A C=1 hop writes pmd.system.current_state; the seeded active
+        # surface must follow it, or the recorded pre-hop configuration
+        # (history / trajectory summary) would stay on the initial state.
+        from pyrai3md.data.center import build_center_plan
+        state = make_state()
+        state.bind_partition_plan(build_center_plan(
+            {'ci': [2], 'spin': [0], 'root': [1]}))
+        self.assertEqual(state.get_active_configuration(), (0,))
+        state.update_system({'current_state': 1})
+        self.assertEqual(state.get_active_configuration(), (1,))
+        state.update_system({'current_state': 0})
+        self.assertEqual(state.get_active_configuration(), (0,))
+
     def test_bind_sizes_electronic_and_seeds_active_surface(self):
         state = make_state()
         state.bind_partition_plan(self._c2_plan())

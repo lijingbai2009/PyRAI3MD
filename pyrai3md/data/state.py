@@ -561,10 +561,18 @@ class PyRAIState:
             return self
         self.electronic = [self._empty_center_electronic()
                            for _ in range(plan.n_center)]
+        seeded = tuple(plan.center(c).electronic_spec.initial_root
+                       for c in range(plan.n_center))
+        if plan.n_center == 1 and self.pmd is not None:
+            # C=1 has one global active-state ledger, and the docs make
+            # pmd.system.current_state its only authoritative source. The
+            # plan's initial_root is only the seed the ledger started from;
+            # when a run declares them differently the ledger wins, so the
+            # seeded surface can never disagree with a hop write-back.
+            seeded = (int(getattr(self.pmd.system, 'current_state',
+                                  seeded[0]) or 0),)
         self.active_surface = {
-            'active_configuration': tuple(
-                plan.center(c).electronic_spec.initial_root
-                for c in range(plan.n_center)),
+            'active_configuration': seeded,
             'active_energy': None,
             'active_gradient': None,
             'evaluation_id': None,
@@ -707,11 +715,23 @@ class PyRAIState:
           the legacy integrator selected, so the single-center
           trajectory stays bit-for-bit identical.
 
+        A state-resolved gradient must carry one row per declared
+        state (the aggregation layer maps a backend's requested-only
+        rows onto that axis). A short array cannot be addressed by
+        state index: returning None there would silently freeze the
+        integrators at the next hop, so it is refused instead.
+
         Returns
         -------
         np.ndarray or None
             Active-combination gradient (natom, 3), or None when no
             gradient is available.
+
+        Raises
+        ------
+        ValueError
+            When the result carries a 3-D gradient whose first axis is
+            not the declared state count.
         """
         surface = self.active_surface or {}
         gradient = surface.get('active_gradient')
@@ -722,7 +742,16 @@ class PyRAIState:
         result = self.result
         if result is None:
             return None
-        return _active_gradient(result.get('gradient'), self.current_state)
+        values = result.get('gradient')
+        if values is not None:
+            array = np.asarray(values, dtype=np.float64)
+            if array.ndim == 3 and array.shape[0] != self.nstate:
+                raise ValueError(
+                    "active_gradient(): the result carries %d state "
+                    "row(s) for nstate=%d; a state-resolved gradient "
+                    "must be indexed by state."
+                    % (array.shape[0], self.nstate))
+        return _active_gradient(values, self.current_state)
 
     def active_stress(self):
         """Active-state whole-system stress tensor (3, 3), or None.
@@ -1123,12 +1152,26 @@ class PyRAIState:
         merges them into pmd.system. Not specialized to geometry so
         future integrators can pass any combination.
 
+        A C=1 active-state write (a surface hop) also lands on the
+        seeded active configuration: the two records describe the same
+        single center, and leaving the surface behind made the recorded
+        pre-hop configuration disagree with the state the step ran on.
+        For C>1 the per-center writer owns that record instead.
+
         Parameters
         ----------
         updates : dict
             Changed field values for pmd.system.
         """
         self._update_section('system', updates)
+        if not updates:
+            return
+        active = updates.get('current_state')
+        if active is None:
+            return
+        surface = self.active_surface
+        if surface is not None and self._plan_n_center() <= 1:
+            surface['active_configuration'] = (int(active),)
 
     def update_dynamics(self, updates):
         """Update arbitrary dynamics fields through pmd.

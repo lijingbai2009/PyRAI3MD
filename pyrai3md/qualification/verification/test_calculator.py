@@ -351,6 +351,49 @@ class TestCompositeAggregation(unittest.TestCase):
         # 10 + 8 - 2 + 5 - 3 = 18
         self.assertAlmostEqual(float(data['energy']), 18.0)
 
+    def test_single_provider_requested_rows_map_to_state_axis(self):
+        # qdm_skill answers only the requested states. The single-task
+        # path bypasses normalize_task_result, so the rows must still be
+        # placed on the declared state axis here: active_gradient()
+        # addresses the C=1 result by state index.
+        from pyrai3md.workflow.multiscale.composite import aggregate_results
+        state = _make_mock_state()
+        gradient = np.arange(6, dtype=np.float64).reshape(1, 2, 3) + 1.0
+        task = _make_task('qm')
+        task['provides_electronic'] = True
+        task['config'] = {'results': {'energy': [-1.0],
+                                      'gradient': gradient.tolist()}}
+        state.add_task('theory', task)
+
+        data = aggregate_results(state, target_states=[1])
+
+        mapped = np.asarray(data['gradient'])
+        self.assertEqual(mapped.shape, (2, 2, 3))
+        np.testing.assert_allclose(mapped[1], gradient[0])
+        np.testing.assert_allclose(mapped[0], 0.0)
+
+    def test_normalize_maps_provider_rows_and_keeps_reference_broadcast(self):
+        from pyrai3md.workflow.multiscale.composite import normalize_task_result
+        gradient = np.ones((1, 2, 3))
+        request = {'nstate': 2, 'nlocal': 2, 'need_gradient': True,
+                   'target_states': [1]}
+        provider = _make_task('qm')
+        provider['provides_electronic'] = True
+        provider_norm = normalize_task_result(
+            {'energy': [-1.0], 'gradient': gradient.tolist()},
+            provider, request)
+        np.testing.assert_allclose(provider_norm['gradient'][1], 1.0)
+        np.testing.assert_allclose(provider_norm['gradient'][0], 0.0)
+
+        # A reference term is state independent and keeps its
+        # broadcast semantics (it is not scattered to one state).
+        reference = _make_task('mm')
+        reference['provides_electronic'] = False
+        reference_norm = normalize_task_result(
+            {'energy': [-1.0], 'gradient': gradient.tolist()},
+            reference, request)
+        self.assertEqual(reference_norm['gradient'].shape, (1, 2, 3))
+
 class TestCalculatorTaskQueue(unittest.TestCase):
     """Test Calculator execution over task queues."""
 

@@ -149,6 +149,23 @@ class TestActiveGradientAccessor(unittest.TestCase):
         # legacy selection.
         np.testing.assert_allclose(state.active_gradient(), np.ones((2, 3)))
 
+    def test_c1_short_gradient_raises_instead_of_freezing(self):
+        # A 3-D gradient that is not state-indexed cannot be addressed
+        # by active_gradient(). Returning None there would make the
+        # integrators silently skip their half kicks (the trajectory
+        # keeps its geometry), so the mismatch is refused instead.
+        config = PyRAIConfig()
+        config.system.atoms = ['C', 'H']
+        config.system.coordinates = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]
+        config.system.natom = 2
+        config.system.nstate = 2
+        config.system.current_state = 1
+        state = PyRAIState(runtime=RuntimeState(total_steps=10))
+        state.pmd = config
+        state.set_result({'gradient': np.zeros((1, 2, 3)).tolist()})
+        with self.assertRaises(ValueError):
+            state.active_gradient()
+
     def test_c2_returns_committed_active_gradient(self):
         state = _c2_state()
         grad = np.arange(15, dtype=np.float64).reshape(5, 3) * 0.01

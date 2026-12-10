@@ -2306,7 +2306,7 @@ class Calculator(Dispatcher):
         -------
         dict
             atoms, coords, cell, natom, is_multi, is_multi_center,
-            nstate, active_configuration, pair_axis.
+            nstate, active_configuration, pair_axis, target_states.
         """
         _t = time.perf_counter()
         # --- Freeze geometry snapshot (read-only for thread isolation) ---
@@ -2375,6 +2375,10 @@ class Calculator(Dispatcher):
             'nstate': nstate,
             'active_configuration': active_configuration,
             'pair_axis': pair_axis,
+            # The per-step selector the aggregation needs to place a
+            # backend's requested-only gradient rows on the state axis
+            # (composite._state_indexed_gradient).
+            'target_states': target_states,
         }
 
     def _execute_evaluation(self, tasks, active_backends, snapshot_atoms,
@@ -2593,6 +2597,7 @@ class Calculator(Dispatcher):
                                if system_task is not None else ''),
             'active_configuration': frozen['active_configuration'],
             'pair_axis': frozen['pair_axis'],
+            'target_states': frozen.get('target_states'),
         }
 
         if frozen['is_multi']:
@@ -2621,9 +2626,12 @@ class Calculator(Dispatcher):
             # Single-task: the state's own queue is the aggregation
             # input (the old path first copied the primary task's
             # results back into its own config through an identity
-            # projector, which changed nothing).
+            # projector, which changed nothing). target_states lets the
+            # provider's requested-only gradient rows land on the state
+            # axis, which this path does not normalize.
             data = aggregate_results(
-                self._state, category=self._active_role)
+                self._state, category=self._active_role,
+                target_states=frozen.get('target_states'))
         self._profile('assemble', _t)
 
         # A standalone background embedding is input, not a computed

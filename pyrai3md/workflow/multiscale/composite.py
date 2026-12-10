@@ -39,7 +39,7 @@ AGGREGATE_KEYS = ('energy', 'gradient')
 
 
 
-def aggregate_results(state, category=None):
+def aggregate_results(state, category=None, target_states=None):
     """Aggregate task results by contribution coefficients.
 
     Pure function: aggregates the numerical properties as
@@ -54,6 +54,11 @@ def aggregate_results(state, category=None):
     category : str or None
         Restrict aggregation to one backend role (the calculator
         active role); None aggregates both queues (legacy behavior).
+    target_states : list of int or None
+        Per-step requested states of a C=1 run. A single provider task
+        that answered only those rows (the qdm_skill convention) is
+        mapped onto the declared state axis here, because this path
+        bypasses normalize_task_result. None keeps the raw array.
 
     Returns
     -------
@@ -101,6 +106,22 @@ def aggregate_results(state, category=None):
         for key in SYSTEM_STRUCTURAL_KEYS:
             if system_results.get(key) is not None:
                 data[key] = system_results[key]
+    # Single-provider path: map requested-only gradient rows onto the
+    # declared state axis (the strict assembler does the same through
+    # normalize_task_result). A reference-only queue and a caller with
+    # no per-step selector keep the raw array.
+    if (len(queue_tasks) == 1 and target_states
+            and not isinstance(target_states, dict)
+            and queue_tasks[0].get('provides_electronic')):
+        gradient = data.get('gradient')
+        if gradient is not None:
+            system = getattr(getattr(state, 'pmd', None), 'system', None)
+            nstate = (int(getattr(system, 'nstate', 1) or 1)
+                      if system is not None else 1)
+            data['gradient'] = _state_indexed_gradient(
+                np.asarray(gradient, dtype=np.float64),
+                [int(value) for value in target_states], nstate,
+                "Task '%s'" % queue_tasks[0].get('task_id'))
     return data
 
 
@@ -313,6 +334,61 @@ def _state_broadcast(values, nstate):
     return values
 
 
+def _requested_states(request, task):
+    """The states this task was asked to compute on this step.
+
+    The workflow delivers the per-step selector through
+    ``request['target_states']``: a flat list for C=1 (every task gets
+    it) or a per-center dict for C>1 (each task reads its own center).
+    None means the backend kept its initialization list, which this
+    layer cannot know.
+    """
+    targets = request.get('target_states')
+    if isinstance(targets, dict):
+        center = task.get('center_index')
+        if center is None:
+            return None
+        targets = targets.get(int(center))
+    if not targets:
+        return None
+    return [int(state) for state in targets]
+
+
+def _state_indexed_gradient(gradient, targets, nstate, label):
+    """Place requested-state rows on the run's declared state axis.
+
+    A backend may legitimately answer with only the rows of the states
+    it was asked for (qdm_skill does; so does any skill that treats
+    target_states as a selector). Everything downstream -- notably
+    PyRAIState.active_gradient(), which addresses the C=1 result by
+    state index -- needs the (nstate, natom, 3) axis, so the short
+    array is scattered onto the requested indices here instead of
+    being broadcast to every state or silently rejected later.
+
+    Arrays already carrying nstate rows pass through unchanged. So do
+    arrays whose row count is not the requested-state count: a
+    state-independent reference term keeps its existing broadcast
+    semantics, and a genuinely mismatched provider result is refused
+    by active_gradient() when it cannot be addressed.
+    """
+    arr = np.asarray(gradient, dtype=np.float64)
+    if arr.ndim != 3 or nstate <= 1 or targets is None:
+        return arr
+    rows = int(arr.shape[0])
+    if rows == nstate or rows != len(targets):
+        return arr
+    order = sorted({int(state) for state in targets})
+    if len(order) != rows:
+        return arr
+    if any(not 0 <= state < nstate for state in order):
+        raise ValueError(
+            "%s requested state(s) %s outside the %d declared states."
+            % (label, order, nstate))
+    full = np.zeros((nstate,) + arr.shape[1:], dtype=np.float64)
+    full[order] = arr
+    return full
+
+
 def _stress_tensor(value, nstate, label):
     """The generic (nstate, 3, 3) stress tensor of one task.
 
@@ -418,6 +494,12 @@ def normalize_task_result(raw, task, request):
             raise ValueError(
                 "Task '%s' gradient contains NaN/Inf."
                 % task.get('task_id'))
+        if task.get('provides_electronic'):
+            # Only the provider follows the requested states; a
+            # reference/correction term stays state independent.
+            grad_arr = _state_indexed_gradient(
+                grad_arr, _requested_states(request, task), nstate,
+                "Task '%s'" % task.get('task_id'))
         normalised['gradient'] = grad_arr
     elif need_gradient:
         raise ValueError(
