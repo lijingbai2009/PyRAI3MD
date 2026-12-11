@@ -238,6 +238,15 @@ profiles:
   <method>_gradient:
     capability: gradient
     method: <method>
+
+# Extra input sections folded into the skill config under the same key
+# (nn_pes uses this for its role blocks and their role2 partners).
+subsections: [eg, eg2]
+
+# User keywords retired by a newer input surface. The framework refuses
+# them where the user's skill section is read, with the replacement text.
+retired_inputs:
+  method: "write the role selectors instead"
 ```
 
 The `units` block declares the units of the result arrays (energy,
@@ -1239,7 +1248,7 @@ This section records the completed and planned internal architecture upgrades fo
 
 The following changes have been implemented as the foundation for future skill evolution:
 
-- **Query mechanism**: All skills provide `get_defaults()` via `query.py`; framework obtains defaults and derives profiles through query instead of direct schema access.
+- **Query mechanism**: All skills provide `get_defaults()` via `query.py`; framework obtains defaults and derives profiles through query instead of direct schema access. Optional hooks extend this without a new framework branch: `prepare_skill_config(config, driver)` lets a selector-based skill stamp its derived profile and member count before the legacy method branch (nn_pes), `get_member_count(config)` answers the effective ensemble size, and `get_profile_target(profile)` supplies the sections/channels a derived profile trains (grid and adaptive). A skill that retires user keywords declares them in `manifest.yaml:retired_inputs`; `_merge_one_skill_config` refuses them in every user skill section, and the skill adapter mirrors the rule for the standalone path.
 - **Framework decoupling**: `data/core.py` no longer imports skill schema pipeline (normalize/validate); all skill-specific logic goes through query.
 - **Flat dict passthrough**: `build_pyrai_config` mounts `_skill_config` attribute for skill backends to consume.
 - **Backend unification**: All backends extract `config_dict` from `_skill_config`.

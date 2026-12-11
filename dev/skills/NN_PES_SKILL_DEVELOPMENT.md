@@ -20,8 +20,11 @@ This document covers **nn_pes-specific** implementation details for
 `nn_pes_skill`. For the abstract skill development specification
 (directory structure, schema conventions, backend architecture, profile
 design), see [SKILL_APP_DEVELOPMENT.md](../SKILL_APP_DEVELOPMENT.md).
-User-facing contracts (units, profiles, configuration keys) are in
-`pyrai3md/skills/nn_pes_skill/skill_guide.md`.
+User-facing contracts (units, role selectors, configuration keys) are in
+`pyrai3md/skills/nn_pes_skill/skill_guide.md`; the `method`/`profile`
+surface described in older sections of this file is historical and is
+retired in favour of the `e_type/eg_type/g_type/soc_type/nac_type`
+selectors (see section 6b).
 
 ---
 
@@ -340,7 +343,20 @@ data.
 
 ---
 
-## 6b. Input layout: one shared block, one block per network family
+## 6b. Input layout: one shared block, role selectors, one block per network
+
+Five selectors choose the networks: `e_type` (mlp_e, folder `energy`),
+`eg_type` (mlp_eg, `energy_grad`), `g_type` (mlp_g2, `grad`), `soc_type`
+(mlp_e, `soc`) and `nac_type` (mlp_nac2, `nac`). 0 turns a role off,
+1 broadcasts one hyperparameter set to `mult_nn` members, and 2 carries
+exactly two sets in the role and role2 blocks (`e/e2`, `eg/eg2`, `g/g2`,
+`soc/soc2`, `nac/nac2`) and is mutually exclusive with `mult_nn`. `e` and
+`g` may coexist; `e`/`g` are alternatives to `eg`; type 1 and type 2 cannot
+mix. The profile is derived internally (`schema/method.py:derive_profile`,
+called from `query.prepare_skill_config` during planning and from
+`backend.py` when a dispatched child carries an empty profile). User
+`method`/`profile` are refused through `manifest.yaml:retired_inputs`.
+`mlp_nac` is no longer an input option; the coupling role uses `mlp_nac2`.
 
 Every ML method shares the settings that are not about a network: where
 the models live (`modeldir`), where the data comes from (`train_data`,
@@ -417,10 +433,10 @@ geometry, and it is not the derivative of anything. So the request is
 served by the network shape that already outputs scalars: `mlp_e` in the
 `soc` folder, with its `states` axis widened to the declared pair count and
 `energy_only` left on, which keeps the autodiff gradient head out of the
-graph. `soc` in a jobtype resolves to `mlp_e_soc`, and a dynamics run that
-wants energies, couplings and spin-orbit values in one call resolves to the
-composite `eg_nac_soc` (or `eg_nac2_soc`), which loads three ensembles from
-one `modeldir`.
+graph. A `soc` jobtype token loads the `soc_type` role; a dynamics run that
+wants energies, couplings and spin-orbit values in one call enables the
+`e`/`eg`, `g` and `soc` roles together, and the derived internal profile
+loads those ensembles from one `modeldir`.
 
 Two things follow from reading it that way. The channel count comes from the
 declared spin-orbit pairs (`soc_pair_map`, resolved by the framework from
@@ -484,14 +500,17 @@ deliberate: a channel the folder does not produce prints `--` rather than
 `&velocities` or `&kinetic energy` section, because the run observed none
 of them.
 
-The framework's `resolve_profile` call is the skill's own decision made
-from the request it is handed, and `control.driver` enters that decision
+The internal profile is derived from the selectors and the request
+(`schema/method.py:derive_profile`). Planning calls the skill's optional
+`prepare_skill_config` hook between default filling and the legacy
+`resolve_profile` branch, so a selector input never reaches the method
+table; a dispatched child whose profile was cleared re-derives it in
+`backend.py` from the same selectors. `control.driver` enters the decision
 only when the request carries dynamics: `jobtype: train` under a
 skill-driven run propagates nothing, so a driver that would hand the
-propagation to the backend must not make the resolution fail. When a
-combination genuinely cannot be resolved, the framework keeps the skill
-default but reports the substitution, since a training run that was
-actually served reads as a completed run either way.
+propagation to the backend must not make the derivation fail. A requested
+channel with no enabled producer raises an actionable selector error rather
+than falling back.
 
 A test-set evaluation (`pred_data` set on a serving request) returns a third
 record: `predict_errors` (channel to `mae` / `rmse` / `max` / `spread_max`),
@@ -536,16 +555,20 @@ absent now.
 
 ## 8. How to extend
 
-- **New model family**: add the profile suffixes to `schema/method.py`
-  (`PROFILE_ENSEMBLES`, `_METHOD_SUFFIXES`), the profiles to
-  `manifest.yaml`, and, if it needs a new keyword, the field to
-  `schema/config.py` **and** to `DEFAULT`. The defaults dictionary is the
-  keyword vocabulary the framework filters by; a field missing from it is
-  dropped before the backend ever sees it.
-  `tests/test_query.py::TestDefaults` asserts the two sets agree.
-- **Composite profiles**: anything that must answer several capabilities
-  in one dynamics call follows `eg_nac` (a profile whose ensemble list spans
-  two model folders in the same directory).
+- **New role selector**: add the token to `schema/method.py`
+  (`_CANONICAL_ROLE`, `ROLE_ORDER`, `TYPE_FIELDS`, `CHANNEL_TOKENS`), its
+  folder to `ROLE_SECTIONS`, its blocks to `schema/config.py:DEFAULT` and
+  `Calculation`, and the block names to `manifest.yaml:subsections`. If it
+  needs a keyword, add the field to `DEFAULT` too: that dictionary is the
+  keyword vocabulary the framework filters by. `tests/test_query.py` and
+  `tests/test_role_selectors.py` pin the two sets and the rules.
+- **New role combination**: nothing to declare. `derive_profile` assembles
+  the profile from the enabled selectors; a type-2 role adds its `role2`
+  block and `trainer.ensemble_hyper` builds the two members separately.
+- **Retired input keyword**: add it to `manifest.yaml:retired_inputs` with
+  the replacement text; the framework merge refuses it wherever the user's
+  skill section is read, and `schema/adapter.py:RETIRED_INPUTS` covers the
+  standalone skill path once `REJECT_RETIRED_INPUTS` is enabled.
 - **New searchable hyperparameter**: one line in `manifest.yaml` under
   `searchable:` (`{type: ...}`) plus, if it is not already there, the keyword
   in `schema/hyper.py:HYPER_KEYWORDS`. Nothing else: the kind a scan needs is
