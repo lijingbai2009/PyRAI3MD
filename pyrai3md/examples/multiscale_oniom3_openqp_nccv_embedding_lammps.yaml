@@ -98,7 +98,9 @@ openqp:
   basis: sto-3g
   functional: bhhlyp
   nccv: true
-  target_states: [0, 2, 4]
+  # QM/MM gradients are wired for the S/T ladders only in OpenQP 1.4;
+  # the quintet energy and its SSC coupling still come from this run.
+  target_states: [0, 2]
 
 xtb:
   method: gfn2

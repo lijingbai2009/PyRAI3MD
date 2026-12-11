@@ -44,8 +44,8 @@ _timeout: 2400
 # The master is consulted above the family switches, so `false` closes a
 # family even when its own key reads `true`: an optimize round is
 # `_runall: condition` plus `examples.optimize_test: true`, never `false`.
-# 2026-12-02 (#496): OpenQP-only remote round. `condition` lets the
-# openqp_skill switches and the openqp example keys below decide.
+# 2026-12-11: OpenQP 1.4 (nc-cv-staged) remote round. `condition` lets
+# the openqp_skill switches and the openqp example keys below decide.
 _runall: condition
 # Integration tests: the cross-mode / all-shipped-example checks in
 # qualification/integration/. They are not unit tests and are skipped by
@@ -1347,6 +1347,8 @@ skills:
     # #496: the current package resolves liboqp from site-packages;
     # openqp_path/OPENQP_ROOT are retired. Keep the dependency exports.
     shell:
+    # OpenQP 1.4 (nc-cv-staged, rebuilt 2026-12-11) venv on the remote host.
+    - export PATH=/share/workspace/lijb/nccv_mrsf/build/oqp14_venv_20261211/bin:$PATH
     - export GCC_LIB=/public/software/compiler/gcc-11.3.0/lib64
     - export MKL_LIB=/public/software/compiler/intel/oneapi/mkl/2025.2/lib/intel64/
     - export MKL_INTERFACE_LAYER="@_MKL_INTERFACE_LAYER@"
@@ -1355,7 +1357,7 @@ skills:
     - export OMPI_MCA_btl_tcp_if_include=ib0
     - module load compiler/openmpi/openmpi-4.1.6
     keep_tmp: 1
-    test: true   # #496 OpenQP-only round: every openqp skill case
+    test: true   # OpenQP 1.4 round: every openqp skill case
     # The pytest scripts shipped in tests/ (the phase that
     # runs before the cases).
     runtime_tests: true
@@ -1379,6 +1381,13 @@ skills:
       tddft_energy: false
       tddft_geometry_optimization: false
       tddft_gradient: false
+      # OpenQP 1.4 interface cases (read only while `test` is `condition`).
+      nc_mrsf_energy: true
+      nc_mrsf_gradient: true
+      cv_mrsf_gradient: true
+      mrsf_nac_analytic: true
+      mrsf_nac_numerical: true
+      nccv_method_ssc: true
   bagel_skill:
     arch: ''
     bagel_nproc: 2

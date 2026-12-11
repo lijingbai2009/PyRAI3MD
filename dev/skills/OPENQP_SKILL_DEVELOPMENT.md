@@ -1,5 +1,19 @@
 # OpenQP Skill Development Guide
 
+2026-12-11 (OpenQP 1.4, nc-cv-staged) update: the interface now targets
+OpenQP 1.4.  Export tables are named `<project>.<stem>[_<s|t|q>][_<i>...]`
+(the calculation name prefixes every table; ESPF and the optimization
+files stay bare).  The MRSF kernel moved onto the method vocabulary
+(`mrsf` / `nc-mrsf` / `cv-mrsf` / `nc-cv-mrsf`, mapped to `[tdhf] type`;
+`nccv` remains the nc-cv alias).  The nc-cv alias enables `nc_spc`,
+which the engine admits for energies/gradients only, so coupling and
+property drivers spell `type=mrsf` plus the kernel switches without it.  Static NAC gained `[nac] type`
+(`nac_algorithm`), a two-manifold run names per-ladder pairs
+(`nac_s`/`nac_t`) and reads `<project>.nac_<label>_<i>_<j>`, and
+`sscme` is the four-column S-Q table.  Sections 1.5, 1.6, 2.1, 3.2 and
+5.1 below were updated for this round; the rest of the 1.3 prose still
+holds where it does not mention bare export names.
+
 Last updated: 2026-10-27 19:02 (#427 按用户裁定把 nproc 并入 openqp_nproc：Environment 不再有 nproc 字段，裸名经 RETIRED_RESOURCES 按名拒绝；run_templates 的 mpirun -n 与 slurm --ntasks、validate 的 use_mpi 检查都改读 openqp_nproc；manifest 的 control_parameters 与 resources.ranks.keyword 同步改名，框架侧资源声明闸允许 ranks 由技能用自己的前缀名声明。本轮校订 3.1 的 mpi_command 行、3.2 的 openqp_nproc/mpi_command/hess_thread 行、6 与 6a，其余小节沿上次口径未重新校订。此前 2026-10-27 17:40 (#426 按用户裁定收口数值差分的并行度口径：删除 hess_thread/nac_thread 两个键（它们写的 [hess]nproc/[nac]nproc 只在非 MPI 分支被读），rank 数与 OMP 线程分别由 nproc/openqp_nproc 与 thread/openqp_thread 决定且都不进 inp；6a 改写为两键一表，3.2 的两行改为退役说明，4 的 [nac] 行去掉 nproc，mrsf_nac 用例删掉 nac_thread，adapter 的 RETIRED_RESOURCES 按名拒绝两个旧键。此前 2026-10-27 17:25 (新增 6a 说明数值 Hessian/NAC 差分池的并行度由谁决定：MPI 下 rank 即 worker、`[hess]nproc`/`[nac]nproc` 只约束非 MPI 线程池、rank 数没有输入关键词只由启动器决定；3.2 的 hess_thread/nac_thread 两行同改为点明只在非 MPI 路径生效。本轮只改这两处，其余小节未重新校订。此前 2026-10-23 07:40 (OpenQP 1.3 spin-orbit support: section 1.3 is rewritten from 'No SOC Support' to what the engine answers and refuses, with a new 1.3a for the `socme` table; 1.5/1.6 report the ladder-labelled export names, the per-ladder index arithmetic and the conditional triplet-row rule; 2.1 lists 17 profiles; 3.2 registers dosoc/nstate_s/nstate_t/grad_s/grad_t/soc_2e/scf_converger/scal_rel/escalation; 4 says which lines each section now writes; 5.1/5.2 cover socme and its refusals; 7 counts 16 case files and names test_soc_routing.py; 8 replaces 'Not supported'. Every number quoted there was measured on OpenQP 1.3.1 on the test environment. Sections 1.1-1.2, 1.4, 2.2-2.3, 3.1, 3.3 and 6 were not re-audited. Before it, 2026-10-22 22:30 (section 1.3 now says the SOC field shapes exist and no SOC capability is registered; the parser section reports the `RuntimeError` on a missing `energies`/`grad_<i>` export instead of a silent zero, with NAC vectors the only zero-filled case; the Calculation/Environment field lists move `nstate` and `openqp_project` to their real models; the case list is 13 with `mrsf_nonadiabatic_dynamics`; the profile contract is cited at `query.py::resolve_profile`; config section and generator naming updated as in MOLCAS. The rest was not re-audited. Before it, 2026-10-11 16:25)
 
 2026-12-02 (#497) update: OpenQP refuses `properties.nac=nac` whenever SOC/SSC is on; the skill rejects that combination and `all_in_one` now covers energy+gradient+SOC+SSC without NAC.  Hessian profiles write `[properties] export=false` because the engine's IR/Raman child uses `log=/dev/null` and would otherwise export to `/dev/energies`; the parser reads the Hessian/frequency block from `<project>.json` (with the older `<project>.hess.json` fallback).  The framework manifest now lists `ssc`.  Local verification: skill 67, manifest 5/317, real all-in_one and mrsf_frequency runs.  Remote round `tmp_20261202_080525`: PASS, 265 rows (261 PASS / 0 FAIL / 0 ERROR, 4 closed summary rows); all 23 selected OpenQP examples and every openqp skill test passed.
@@ -88,25 +102,29 @@ OpenQP uses a fixed-file-name mechanism for orbital continuation across steps:
 All profiles set `[properties]export=true` with empty title. The parser reads
 fixed export files rather than parsing the main log:
 
-- `energies` — state energies
-- `grad_<i>` — gradient for state i
-- `nacme/dcme` — NACME coupling vectors (runtype=prop, nac_type=dcm)
-- `nac_<i>_<j>` — NAC vector for a single state pair (runtype=nac)
+OpenQP 1.4 names each table `<project>.<stem>[_<s|t|q>][_<i>...]`; the
+<project> is the calculation name because `title=` is empty.
+
+- `<project>.energies` — state energies
+- `<project>.grad_<i>` — gradient for state i
+- `<project>.nacme` / `<project>.dcme` — NACME matrices (prop, nac_type=dcm)
+- `<project>.nac_<i>_<j>` — NAC vector for a single state pair (runtype=nac)
+- `<project>.energies_q` / `<project>.sscme` — SSC spectrum and S-Q table
 - `opt.xyz` / `opt_status.txt` — optimization trajectory and convergence
-- `<project>.hess.json` — Hessian matrix
-- `socme` — spin-orbit table (see 1.3a)
+  (bare; ESPF `espf_<ladder>_<root>` stays bare too)
+- `<project>.hess.json` (fallback `<project>.json`) — Hessian matrix
+- `<project>.socme` — spin-orbit table (see 1.3a)
 
 The log file is used only for completion verification (failure marker detection).
 
-**A two-manifold run leaves every name above unlabelled-out.** When both
-spin ladders are solved, each publishes under its own label - `energies_s`,
-`energies_t`, `grad_s_<i>`, `grad_t_<i>`, `nacme_s`, `dcme_t` - and the
-unlabelled stems are not written at all: they are the channel a numerical
-Hessian or numerical-NAC parent uses to hand results to its displaced
-workers, so a reader that expects `energies` there finds nothing. Measured
-on the skill's own `mrsf_soc` deck (C2H4, sto-3g, 2 singlets + 2 triplets):
-the run writes `energies_s`, `energies_t` and `socme` only. `title=` keeps
-its usual meaning, prefixing every name with `<title>.` when set.
+**A two-manifold run leaves every unlabelled table name unwritten.** When
+both spin ladders are solved, each publishes under its own label -
+`<project>.energies_s`, `energies_t`, `grad_s_<i>`, `grad_t_<i>`,
+`nacme_s`, `dcme_t`, `nac_s_<i>_<j>` - and the unlabelled stems are not
+written at all: they are the channel a numerical Hessian or numerical-NAC
+parent uses to hand results to its displaced workers, so a reader that
+expects `energies` there finds nothing. `title=` still prefixes every name
+with `<title>.` when set.
 
 ### 1.3a The socme table
 
@@ -252,6 +270,7 @@ The config is composed of 5 Pydantic sub-models nested in one `SkillConfig`, wit
 | basis | 6-31g* | Basis set |
 | td_type | tda | 'rpa' or 'tda' for TDDFT (default tda) |
 | nac_type | ktdc | 'ktdc' = runtype=data energies+gradients for the framework kTDC integrator (default; the framework spelling 'nactype' is accepted as an alias); 'dcm' = runtype=prop nacme/MO overlap; 'nac' = runtype=nac NAC vector (single pair, PES analysis, *_nac profiles) and, inside *_nonadiabatic_dynamics, runtype=data with `[properties]nac=nac` (the numerical vectors that driver answers). Refused together with SOC (1.3) |
+| nac_algorithm | '' | `[nac] type`: '' writes nothing (OpenQP auto), or `auto` / `analytical` / `numerical`. Auto resolves to analytic for a gas-phase plain-singlet MRSF static NAC and to the overlap path for NC/CV and NACME; the skill tightens the default conv to 1e-8 for the analytic route and refuses an explicit looser value |
 | dosoc | 0 | `&md dosoc` spelling; requests spin-orbit coupling on a dynamics step. The `soc` jobtype token resolves the same thing for a single point |
 | nstate_s / nstate_t | 0 | Ladder sizes (`[tdhf]nstate_s/nstate_t`); 0 derives them from the declared `state_spin` rows. A given value must cover the declared rows and every `grad_s`/`grad_t` root |
 | grad_s / grad_t | [] | Explicit per-ladder gradient roots. Empty derives them from `target_states`, which is how a step follows its current state |
@@ -316,16 +335,23 @@ The config is composed of 5 Pydantic sub-models nested in one `SkillConfig`, wit
 
 | File | Content | Parser |
 |------|---------|--------|
-| `energies` | State energies (Hartree) | output_parser |
-| `grad_<i>` | Gradient for state i | output_parser |
-| `nacme/dcme` | NACME coupling vectors (runtype=prop) | output_parser |
-| `nac_<i>_<j>` | NAC vector for a single pair (runtype=nac) | output_parser |
-| `opt.xyz` | Optimization trajectory | output_parser |
-| `opt_status.txt` | Convergence status | output_parser |
+| `<project>.energies` | State energies (Hartree) | output_parser |
+| `<project>.grad_<i>` | Gradient for state i | output_parser |
+| `<project>.nacme` / `.dcme` | NACME coupling matrices (runtype=prop) | output_parser |
+| `<project>.nac_<i>_<j>` | NAC vector for a single pair (runtype=nac) | output_parser |
+| `opt.xyz` | Optimization trajectory (bare) | output_parser |
+| `opt_status.txt` | Convergence status (bare) | output_parser |
 | `<project>.hess.json` | Hessian matrix | output_parser |
-| `socme` | spin-orbit table, one row per (singlet, triplet, Ms), cm-1 (1.3a) | output_parser |
-| `energies_s` / `energies_t` | per-ladder state energies (two-manifold runs only) | output_parser |
-| `grad_s_<i>` / `grad_t_<i>` | per-ladder gradient of root i (two-manifold runs only) | output_parser |
+| `<project>.socme` | spin-orbit table, one row per (singlet, triplet, Ms), cm-1 (1.3a) | output_parser |
+| `<project>.sscme` | S-Q table, `S Q M V_SQ(cm-1)`, five M rows per pair | output_parser |
+| `<project>.energies_s` / `_t` / `_q` | per-ladder state energies (two-manifold runs only) | output_parser |
+| `<project>.grad_s_<i>` / `grad_t_<i>` | per-ladder gradient of root i (two-manifold runs only) | output_parser |
+| `<project>.nac_s_<i>_<j>` / `nac_t_...` | per-ladder NAC vectors (two-manifold runs only) | output_parser |
+
+QM/MM prop/data gradients cover the S/T ladders only in 1.4: a quintet
+gradient is refused at validate (`validate_embedded_quintet_gradient`)
+naming the engine's limitation; the quintet energy and SSC coupling still
+come from the same run.
 
 A two-manifold run writes the labelled pair of rows and **no** unlabelled
 `energies` / `grad_<i>` at all, so the reader must pick by the compiled

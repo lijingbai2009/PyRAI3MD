@@ -313,10 +313,10 @@ class TestTwoManifoldParsing(unittest.TestCase):
     def _surface_files(cls, tmp):
         for name, rows in (('energies_s', [-77.45, -77.41, -77.29]),
                            ('energies_t', [-77.45, -77.413, -77.10])):
-            with open(os.path.join(tmp, name), 'w') as handle:
+            with open(os.path.join(tmp, 'openqp_calc.%s' % name), 'w') as handle:
                 handle.writelines('%24.16f\n' % value for value in rows)
         for name in ('grad_s_1', 'grad_t_2'):
-            with open(os.path.join(tmp, name), 'w') as handle:
+            with open(os.path.join(tmp, 'openqp_calc.%s' % name), 'w') as handle:
                 for index in range(len(ATOMS)):
                     handle.write('%24.16f%24.16f%24.16f\n'
                                  % (0.1, 0.0, 0.0))
@@ -339,7 +339,7 @@ class TestTwoManifoldParsing(unittest.TestCase):
                 for jst in (0, 1):
                     for ms, magnitude in zip((-1, 0, 1), values[(ist, jst)]):
                         rows.append((ist, jst, ms, 0.0, 0.0, magnitude))
-            with open(os.path.join(tmp, 'socme'), 'w') as handle:
+            with open(os.path.join(tmp, 'openqp_calc.socme'), 'w') as handle:
                 handle.write(self._socme(rows))
             results = parse_output(config, tmp, wf)
         self.assertAlmostEqual(float(results['energy'][0]), -77.41, places=6)
@@ -370,7 +370,7 @@ class TestTwoManifoldParsing(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self._log(tmp)
             self._surface_files(tmp)
-            with open(os.path.join(tmp, 'socme'), 'w') as handle:
+            with open(os.path.join(tmp, 'openqp_calc.socme'), 'w') as handle:
                 handle.write(self._socme([(0, 0, 0, 0.0, 0.0, 1.0),
                                           (0, 0, 1, 0.0, 0.0, 1.0),
                                           (1, 0, -1, 0.0, 0.0, 1.0)]))
@@ -387,7 +387,7 @@ class TestTwoManifoldParsing(unittest.TestCase):
             # 12 rows, all of them for S0/T0: the S1/T3 pair the input
             # declares has nothing to read.
             rows = [(0, 0, ms, 0.0, 0.0, 1.0) for ms in (-1, 0, 1)] * 4
-            with open(os.path.join(tmp, 'socme'), 'w') as handle:
+            with open(os.path.join(tmp, 'openqp_calc.socme'), 'w') as handle:
                 handle.write(self._socme(rows))
             with self.assertRaises(RuntimeError) as ctx:
                 parse_output(config, tmp, wf)
@@ -398,10 +398,10 @@ class TestTwoManifoldParsing(unittest.TestCase):
         wf = _workflow(config)
         with tempfile.TemporaryDirectory() as tmp:
             self._log(tmp)
-            with open(os.path.join(tmp, 'energies_t'), 'w') as handle:
+            with open(os.path.join(tmp, 'openqp_calc.energies_t'), 'w') as handle:
                 handle.write('-77.45\n-77.41\n-77.10\n')
             for name in ('grad_s_1', 'grad_t_2'):
-                with open(os.path.join(tmp, name), 'w') as handle:
+                with open(os.path.join(tmp, 'openqp_calc.%s' % name), 'w') as handle:
                     for _ in ATOMS:
                         handle.write('0.0 0.0 0.0\n')
             with self.assertRaises(RuntimeError) as ctx:
@@ -417,9 +417,9 @@ class TestTwoManifoldParsing(unittest.TestCase):
             self._log(tmp)
             for name, rows in (('energies_s', [-77.45, -77.41, -77.29]),
                                ('energies_t', [-77.45, -77.41, -77.10])):
-                with open(os.path.join(tmp, name), 'w') as handle:
+                with open(os.path.join(tmp, 'openqp_calc.%s' % name), 'w') as handle:
                     handle.writelines('%f\n' % v for v in rows)
-            with open(os.path.join(tmp, 'socme'), 'w') as handle:
+            with open(os.path.join(tmp, 'openqp_calc.socme'), 'w') as handle:
                 handle.write(self._socme(
                     [(s, t, ms, 0.0, 0.0, 1.0)
                      for s in (0, 1) for t in (0, 1) for ms in (-1, 0, 1)]))

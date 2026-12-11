@@ -29,6 +29,9 @@ slurm_artifacts:
   script: .sbatch
   log: _slurm.out
 control_parameters:
+  # MRSF kernel spellings: mrsf, nc-mrsf, cv-mrsf, nc-cv-mrsf
+  # (underscore spellings accepted as aliases; nccv=true is the legacy
+  # nc-cv-mrsf switch).
   method:
     type: str
     default: tddft
@@ -53,6 +56,10 @@ control_parameters:
   nac_bp:
     type: bool
     default: true
+  # Static NAC algorithm -> [nac] type; '' leaves OpenQP's auto route.
+  nac_algorithm:
+    type: str
+    default: ''
   dosoc:
     type: int
     default: 0

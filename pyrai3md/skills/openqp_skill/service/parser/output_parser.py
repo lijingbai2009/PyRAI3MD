@@ -17,15 +17,25 @@ Shenzhen Polytechnic University
 This module is the main parsing entry point for OpenQP results.
 
 The skill always enables [properties]export=true with an empty
-title, so OpenQP dumps results into fixed-name text files in the
-calculation directory:
+title, so OpenQP dumps every table under the calculation name:
+
+    <project>.<stem>[_<s|t|q>][_<i>[_<j>]]
+
+(OpenQP 1.4 result-file rule).  The stems are:
 - energies          : state energies (one value per line)
 - grad_<i>          : gradient of state index i (natom x 3)
 - nacme / dcme      : NACME / DCME matrices (nac_type=dcm)
 - nac_<i>_<j>       : NAC vector for the 1-based pair (i, j)
+- socme / sscme     : S-T / S-Q coupling tables
 - opt.xyz           : optimized geometry (runtype=optimize)
 - opt_status.txt    : optimization iteration table
-- <project>.hess.json : hessian, frequencies, normal modes (hess)
+- <project>.hess.json / <project>.json : hessian, frequencies, modes
+
+`_s` / `_t` / `_q` labels appear only when the run publishes more than
+one spin ladder; the unlabelled names are then not written at all.
+ESPF charges and the optimization files are the exceptions: ESPF uses
+only [properties] title as a prefix (empty here, so it stays bare), and
+opt.xyz / opt_status.txt stay bare.
 
 The parser reads these files directly; the log is never parsed for
 numerical data.
@@ -36,7 +46,23 @@ import os
 import json
 import numpy as np
 
+from ...schema.method import base_method, is_mrsf_method
 from .log_parser import parse_log
+
+
+def export_name(config, stem: str) -> str:
+    """Return the 1.4 export file name ``<project>.<stem>``.
+
+    The project name is the calculation name OpenQP prefixes every
+    table with when [properties] title is empty.  A run without it
+    cannot have written a readable export.
+    """
+    project = str(getattr(config, 'project', '') or '').strip()
+    if not project:
+        raise RuntimeError(
+            "OpenQP export files are named '<project>.<table>'; this "
+            "configuration carries no project name")
+    return f'{project}.{stem}'
 
 
 def _extract_velocities(config, calcdir):
@@ -222,15 +248,16 @@ def parse_export_files(config, calcdir: str, workflow) -> dict:
     # OpenQP run aborted (e.g. a missing file2 orbital json on the
     # prop path), and a silent all-zero result would propagate into
     # the framework as a frozen trajectory with exit code 0.
-    energy_file = os.path.join(calcdir, 'energies')
+    energy_name = export_name(config, 'energies')
+    energy_file = os.path.join(calcdir, energy_name)
     if not os.path.exists(energy_file):
         raise RuntimeError(
-            "OpenQP export file 'energies' not found in %s: the "
+            "OpenQP export file '%s' not found in %s: the "
             "calculation did not complete (check the OpenQP log; a "
             "runtype=prop dcm run also requires the previous-step "
-            "orbital file2)" % calcdir)
+            "orbital file2)" % (energy_name, calcdir))
     energies = np.loadtxt(energy_file).reshape(-1)
-    offset = 1 if method == 'mrsf' else 0
+    offset = 1 if is_mrsf_method(method) else 0
     # The file must carry a line for every root the run declares (the
     # calculation ladder) and for every row this skill reports (the
     # declared ladder); the two are separate declarations and the larger
@@ -268,28 +295,30 @@ def parse_export_files(config, calcdir: str, workflow) -> dict:
     # runtype=data (compute_data, the dynamics energy+gradient path)
     # exports the same grad_<i> files as runtype=grad.
     if runtype in ('grad', 'data'):
-        if method == 'hf':
-            grad = _load_matrix(calcdir, 'grad_0')
+        if base_method(method) == 'hf':
+            grad_name = export_name(config, 'grad_0')
+            grad = _load_matrix(calcdir, grad_name)
             if grad is None:
                 raise RuntimeError(
-                    "OpenQP export file 'grad_0' is missing or unreadable "
+                    "OpenQP export file '%s' is missing or unreadable "
                     "in %s while the run asked for a gradient; the "
                     "ground-state row would otherwise stay zero and read "
-                    "as a flat surface" % calcdir)
+                    "as a flat surface" % (grad_name, calcdir))
             results['gradient'][0] = grad
         else:
             for k in target_states:
                 if not 0 <= k < nsurf:
                     continue
-                grad = _load_matrix(calcdir, f'grad_{k + 1}')
+                grad_name = export_name(config, f'grad_{k + 1}')
+                grad = _load_matrix(calcdir, grad_name)
                 if grad is None:
                     raise RuntimeError(
-                        "OpenQP export file 'grad_%d' is missing or "
+                        "OpenQP export file '%s' is missing or "
                         "unreadable in %s, so state %d of the pair this "
                         "run follows has no gradient; a zero-filled row "
                         "keeps the shape contract and would be stepped on "
                         "as if it were a surface"
-                        % (k + 1, calcdir, k))
+                        % (grad_name, calcdir, k))
                 results['gradient'][k] = grad
 
     # Nonadiabatic couplings (runtype=prop)
@@ -297,19 +326,19 @@ def parse_export_files(config, calcdir: str, workflow) -> dict:
         nac_type = config.nac_type
         if nac_type == 'dcm':
             # dcme matrix from MO overlap with the previous-step orbitals
-            dcme = _load_matrix(calcdir, 'dcme')
+            dcme = _load_matrix(calcdir, export_name(config, 'dcme'))
             if dcme is not None:
                 results['dcme'] = dcme
-            nacme = _load_matrix(calcdir, 'nacme')
+            nacme = _load_matrix(calcdir, export_name(config, 'nacme'))
             if nacme is not None:
                 results['nacme'] = nacme
         else:
             # NAC vectors per requested pair: framework pair [a, b]
-            # (0-based) maps to the export file nac_{a+1}_{b+1}. A missing
+            # (0-based) maps to <project>.nac_{a+1}_{b+1}. A missing
             # export is refused by name: a zero row would read as "these two
             # surfaces are uncoupled", a claim the run never made.
             nac_list = _load_nac_pairs(
-                calcdir, _selected_nac_pairs(config),
+                config, calcdir, _selected_nac_pairs(config),
                 lambda pair, name: (
                     'OpenQP: NAC pair %r was requested but no %s export '
                     'was written for it.' % (list(pair), name)))
@@ -327,7 +356,7 @@ def parse_export_files(config, calcdir: str, workflow) -> dict:
         pairs = _selected_nac_pairs(config)
         if pairs:
             vec = _load_nac_pairs(
-                calcdir, pairs[:1],
+                config, calcdir, pairs[:1],
                 lambda pair, name: (
                     'OpenQP: runtype nac asks for pair %r but no %s export '
                     'was written for it.' % (list(pair), name)))[0]
@@ -372,11 +401,13 @@ def _selected_nac_pairs(config):
     return target if target else mapped
 
 
-def _load_nac_pairs(calcdir, pairs, missing):
-    """Load one `nac_{a+1}_{b+1}` export per requested pair.
+def _load_nac_pairs(config, calcdir, pairs, missing):
+    """Load one `<project>.nac_{a+1}_{b+1}` export per requested pair.
 
     Parameters
     ----------
+    config : SkillConfig
+        Configuration container (supplies the export prefix).
     calcdir : str
         Calculation directory.
     pairs : list of pair
@@ -398,7 +429,7 @@ def _load_nac_pairs(calcdir, pairs, missing):
     vectors = []
     for pair in pairs:
         a, b = sorted(pair)
-        name = f'nac_{a + 1}_{b + 1}'
+        name = export_name(config, f'nac_{a + 1}_{b + 1}')
         vec = _load_matrix(calcdir, name)
         if vec is None:
             raise RuntimeError(missing(pair, name))
@@ -497,7 +528,8 @@ def _fill_manifold_energies(config, calcdir, results,
     if declared_s:
         try:
             rows = _read_ladder_rows(
-                calcdir, 'energies_s', declared_s, 'singlet')
+                calcdir, export_name(config, 'energies_s'),
+                declared_s, 'singlet')
         except RuntimeError:
             if not allow_missing:
                 raise
@@ -507,7 +539,8 @@ def _fill_manifold_energies(config, calcdir, results,
     if declared_t:
         try:
             rows = _read_ladder_rows(
-                calcdir, 'energies_t', declared_t, 'triplet')
+                calcdir, export_name(config, 'energies_t'),
+                declared_t, 'triplet')
         except RuntimeError:
             if not allow_missing:
                 raise
@@ -516,14 +549,14 @@ def _fill_manifold_energies(config, calcdir, results,
             results['energy'][declared_s:declared_s + declared_t] = \
                 rows[1:1 + declared_t]
     if declared_q:
-        # The prop/data SSC step solves the quintet ladder for the SI
-        # matrix but does not publish a named energies_q export (its Q
-        # energy lives only in the SI block).  The requested SSC channel is
-        # the coupling table, so a missing Q energy must not fail the run;
-        # the row stays zero rather than fabricating a surface.
+        # OpenQP 1.4 publishes energies_q alongside the S/T ladders, but
+        # the requested SSC channel is the coupling table: a missing Q
+        # energy must not fail the run, so the row stays zero rather than
+        # fabricating a surface.
         try:
             rows = _read_ladder_rows(
-                calcdir, 'energies_q', declared_q, 'quintet')
+                calcdir, export_name(config, 'energies_q'),
+                declared_q, 'quintet')
         except RuntimeError:
             rows = None
         if rows is not None:
@@ -557,13 +590,15 @@ def _fill_manifold_gradients(config, calcdir, workflow, results,
     declared_s, declared_t, _, _, _, _ = _ladder_counts(config)
     for state in sorted(config.target_states):
         if state < declared_s:
-            name, label = f'grad_s_{state + 1}', 'singlet'
+            name, label = export_name(config, f'grad_s_{state + 1}'), 'singlet'
             index = state
         elif state < declared_s + declared_t:
-            name, label = f'grad_t_{state - declared_s + 1}', 'triplet'
+            name, label = export_name(
+                config, f'grad_t_{state - declared_s + 1}'), 'triplet'
             index = state
         else:
-            name = f'grad_q_{state - declared_s - declared_t + 1}'
+            name = export_name(
+                config, f'grad_q_{state - declared_s - declared_t + 1}')
             label = 'quintet'
             index = state
         grad = _load_matrix(calcdir, name)
@@ -606,22 +641,23 @@ def _fill_socme(config, calcdir, results) -> None:
     _, _, _, ladder_s, ladder_t, _ = _ladder_counts(config)
     if not ladder_t:
         return
-    table = _load_matrix(calcdir, 'socme')
+    soc_name = export_name(config, 'socme')
+    table = _load_matrix(calcdir, soc_name)
     if table is None:
         raise RuntimeError(
-            "OpenQP export file 'socme' not found in %s while the run asked "
+            "OpenQP export file '%s' not found in %s while the run asked "
             "for spin-orbit coupling: the couplings would otherwise be read "
             "as zeros and a surface hop would decide on a coupling that was "
-            "never computed (check the OpenQP log)" % calcdir)
+            "never computed (check the OpenQP log)" % (soc_name, calcdir))
     table = np.atleast_2d(table)
     expected = ladder_s * ladder_t * 3
     if len(table) != expected:
         raise RuntimeError(
-            "OpenQP export file 'socme' in %s carries %d row(s) but the run "
+            "OpenQP export file '%s' in %s carries %d row(s) but the run "
             "solved %d singlet x %d triplet x 3 Ms = %d, so at least one "
             "coupling pair is missing or the ladders are not the sizes this "
             "input declares"
-            % (calcdir, len(table), ladder_s, ladder_t, expected))
+            % (soc_name, calcdir, len(table), ladder_s, ladder_t, expected))
 
     collapsed = {}
     for row in table:
@@ -652,35 +688,38 @@ def _fill_socme(config, calcdir, results) -> None:
 
 
 def _fill_sscme(config, calcdir, results) -> None:
-    """Read `sscme` and collapse it to one value per declared S-Q pair.
+    """Read `<project>.sscme` and collapse it to one value per S-Q pair.
 
-    Columns are S_index, Q_index, M, Re, Im, Abs; the five M components
-    (-2..+2) of one pair are combined with the same RSS rule the SOC reader
-    uses for its three Ms components.
+    OpenQP 1.4 writes four columns - S_index, Q_index, M, V_SQ(cm-1) -
+    with one row per (singlet, quintet, M=-2..+2) triple.  The five M
+    components of one pair are combined with the same RSS rule the SOC
+    reader uses for its three Ms components.
     """
     if not config.ssc_pair_map:
         return
     _, _, _, ladder_s, ladder_t, ladder_q = _ladder_counts(config)
     if not ladder_q:
         return
-    table = _load_matrix(calcdir, 'sscme')
+    ssc_name = export_name(config, 'sscme')
+    table = _load_matrix(calcdir, ssc_name)
     if table is None:
         raise RuntimeError(
-            "OpenQP export file 'sscme' not found in %s while the run asked "
-            "for spin-spin coupling (check the OpenQP log)" % calcdir)
+            "OpenQP export file '%s' not found in %s while the run asked "
+            "for spin-spin coupling (check the OpenQP log)"
+            % (ssc_name, calcdir))
     table = np.atleast_2d(table)
     expected = ladder_s * ladder_q * 5
     if len(table) != expected:
         raise RuntimeError(
-            "OpenQP export file 'sscme' in %s carries %d row(s) but the run "
+            "OpenQP export file '%s' in %s carries %d row(s) but the run "
             "solved %d singlet x %d quintet x 5 M = %d"
-            % (calcdir, len(table), ladder_s, ladder_q, expected))
+            % (ssc_name, calcdir, len(table), ladder_s, ladder_q, expected))
 
     collapsed = {}
     for row in table:
         ist, jst = int(row[0]), int(row[1])
         key = (ist, ladder_s + ladder_t + jst)
-        collapsed[key] = collapsed.get(key, 0.0) + float(row[5]) ** 2
+        collapsed[key] = collapsed.get(key, 0.0) + float(row[3]) ** 2
 
     spins = [int(value) for value in (config.state_spin or [])]
     values = []
@@ -694,31 +733,44 @@ def _fill_sscme(config, calcdir, results) -> None:
         key = (singlet, quintet)
         if key not in collapsed:
             raise RuntimeError(
-                "OpenQP export file 'sscme' in %s holds no row for the "
+                "OpenQP export file '%s' in %s holds no row for the "
                 "singlet-quintet pair %s this input declares"
-                % (calcdir, pair))
+                % (ssc_name, calcdir, pair))
         values.append(float(np.sqrt(collapsed[key])))
     results['ssc'] = np.array(values, dtype=float)
 
 
+def _ladder_nac_name(config, a, b):
+    """Export name of a per-ladder NAC vector, or None outside one ladder."""
+    declared_s, declared_t, _, _, _, _ = _ladder_counts(config)
+    offsets = {'s': 0, 't': declared_s, 'q': declared_s + declared_t}
+    sizes = {'s': declared_s, 't': declared_t,
+             'q': max(len(config.state_spin or []) - offsets['q'], 0)}
+    for label in ('s', 't', 'q'):
+        start = offsets[label]
+        if start <= a and b < start + sizes[label]:
+            return export_name(
+                config,
+                f'nac_{label}_{a - start + 1}_{b - start + 1}')
+    return None
+
+
 def _fill_manifold_nac(config, calcdir, results) -> None:
-    """Read NACME matrices or numerical NAC vectors from an all-in-one run."""
+    """Read NACME matrices or ladder-labelled NAC vectors (all-in-one run)."""
     nac_type = str(getattr(config, 'nac_type', '') or '').lower()
-    # nc-CV NAC is rewritten to the numerical-overlap NACME route inside
-    # OpenQP; the export is a NACME matrix, not a NAC vector.
-    if nac_type == 'dcm' or (config.nccv and nac_type == 'nac'):
+    if nac_type == 'dcm':
         found = False
-        for name in ('nacme', 'dcme', 'nacme_s', 'nacme_t', 'nacme_q'):
+        for stem in ('nacme', 'dcme', 'nacme_s', 'nacme_t', 'nacme_q'):
+            name = export_name(config, stem)
             matrix = _load_matrix(calcdir, name)
             if matrix is not None:
-                results[name] = matrix
+                results[stem] = matrix
                 found = True
         if found:
             return
-        if nac_type == 'dcm':
-            raise RuntimeError(
-                "OpenQP did not write a NACME export in %s while the run "
-                "asked for it" % calcdir)
+        raise RuntimeError(
+            "OpenQP did not write a NACME export in %s while the run "
+            "asked for it" % calcdir)
 
     pairs = _selected_nac_pairs(config)
     if not pairs:
@@ -726,15 +778,21 @@ def _fill_manifold_nac(config, calcdir, results) -> None:
     vectors = []
     for pair in pairs:
         a, b = sorted(pair)
+        candidates = []
+        ladder_name = _ladder_nac_name(config, a, b)
+        if ladder_name is not None:
+            candidates.append(ladder_name)
+        candidates.append(export_name(config, f'nac_{a + 1}_{b + 1}'))
         vec = None
-        for name in (f'nac_{a + 1}_{b + 1}', f'nac_{a}_{b}'):
+        for name in candidates:
             vec = _load_matrix(calcdir, name)
             if vec is not None:
                 break
         if vec is None:
             raise RuntimeError(
-                "OpenQP: NAC pair %r was requested but no export was written "
-                "in %s" % (list(pair), calcdir))
+                "OpenQP: NAC pair %r was requested but no export (%s) was "
+                "written in %s"
+                % (list(pair), ' / '.join(candidates), calcdir))
         vectors.append(vec)
     results['nac'] = np.array(vectors)
 

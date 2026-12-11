@@ -61,6 +61,72 @@ AVAILABLE_METHOD = {
     },
 }
 
+# MRSF response variants.  OpenQP 1.4 accepts each spelling as a
+# [tdhf] type alias and expands it into the kernel switches itself:
+#   nc-mrsf    -> nc_kernel=2
+#   cv-mrsf    -> cv4os=true, cv4os_full=true
+#   nc-cv-mrsf -> cv4os, cv4os_full, nc_kernel=2, cv_nc_qkernel,
+#                 cv_nc_pqkernel, nc_spc
+# They share the mrsf capability vocabulary and the same calculation
+# profiles; only the response kernel differs.
+MR_SF_METHODS = ('mrsf', 'nc-mrsf', 'cv-mrsf', 'nc-cv-mrsf')
+
+# Underscore spellings are accepted as aliases and canonicalized to the
+# hyphen form the engine documents.
+_METHOD_ALIASES = {
+    'nc_mrsf': 'nc-mrsf',
+    'cv_mrsf': 'cv-mrsf',
+    'nc_cv_mrsf': 'nc-cv-mrsf',
+}
+
+
+def canonical_method(method):
+    """Return the canonical method spelling.
+
+    Parameters
+    ----------
+    method : str
+        Method name, any accepted spelling.
+
+    Returns
+    -------
+    str
+        'hf', 'tddft' or one of MR_SF_METHODS.
+    """
+    text = str(method or '').strip().lower()
+    text = _METHOD_ALIASES.get(text, text)
+    if text in AVAILABLE_METHOD or text in MR_SF_METHODS:
+        return text
+    raise ValueError(
+        f"Unknown method '{method}'. Known methods: "
+        f"{sorted(list(AVAILABLE_METHOD) + list(MR_SF_METHODS))}"
+    )
+
+
+def is_mrsf_method(method):
+    """True for any method of the MRSF response family."""
+    try:
+        return canonical_method(method) in MR_SF_METHODS
+    except ValueError:
+        return False
+
+
+def base_method(method):
+    """Map an MRSF variant onto the base 'mrsf' method."""
+    canonical = canonical_method(method)
+    return 'mrsf' if canonical in MR_SF_METHODS else canonical
+
+
+def mrsf_kernel(method):
+    """Kernel selector of an MRSF method: plain, nc, cv or nc-cv."""
+    return {
+        'mrsf': 'plain',
+        'nc-mrsf': 'nc',
+        'cv-mrsf': 'cv',
+        'nc-cv-mrsf': 'nc-cv',
+    }.get(canonical_method(method), '')
+
+
 # Profile to method mapping for quick lookup
 PROFILE_METHOD_MAP = {
     'hf_energy': 'hf',
@@ -310,10 +376,10 @@ def resolve_profile(method, jobtype):
     """
     from .reference import AVAILABLE_PROFILES
 
-    method = method.lower()
+    method = canonical_method(method)
     jobtype = canonical_jobtype(jobtype)
 
-    if method not in AVAILABLE_METHOD:
+    if base_method(method) not in AVAILABLE_METHOD:
         raise ValueError(
             f"Cannot resolve profile: unknown method '{method}'"
         )
@@ -327,7 +393,7 @@ def resolve_profile(method, jobtype):
             f"Known mappings: {sorted(_JOBBERTYPE_SUFFIX_MAP)}"
         )
 
-    profile = f'{method}{suffix}'
+    profile = f'{base_method(method)}{suffix}'
 
     if profile not in AVAILABLE_PROFILES:
         raise ValueError(

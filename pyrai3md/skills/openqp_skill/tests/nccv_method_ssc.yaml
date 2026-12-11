@@ -1,0 +1,32 @@
+version: 1.0
+name: nccv_method_ssc_test
+
+# nc-CV MRSF SOC + SSC written with the method spelling instead of the
+# legacy nccv flag.  runtype=ssc publishes <project>.sscme (four columns,
+# S Q M V_SQ cm-1) and the five M components collapse to one S-Q value.
+
+input:
+  atoms: [O, H, H]
+  coordinates:
+    - [0.000000000, 0.000000000, 0.000000000]
+    - [0.772597940, 0.555677850, 0.000000000]
+    - [-0.773127700, 0.555677850, 0.000000000]
+  charges: 0
+  multiplicity: 1
+  nstate: 2
+  state_spin: [0, 4]
+  coupling: [[0, 1]]
+  profile: mrsf_ssc
+  method: nc-cv-mrsf
+  basis: 6-31g
+  functional: bhhlyp
+  target_states: [0, 1]
+  execution_mode: local
+
+expected:
+  energy:
+    value: null
+    shape: [2]
+    tolerance: 1e-6
+  ssc:
+    shape: [1]

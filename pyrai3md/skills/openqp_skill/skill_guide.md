@@ -43,7 +43,14 @@ Method mapping to OpenQP input:
 - `hf`   -> `[input]method=hf`
 - `tddft`-> `[input]method=tdhf` + `[tdhf]type=tda/rpa` (default tda) + `functional`
 - `mrsf` -> `[input]method=tdhf` + `[tdhf]type=mrsf` + `[scf]type=rohf, multiplicity=3`
-- `nccv=true` -> `[tdhf]type=nc-cv-mrsf` on every response driver (energy/grad/optimize/SOC/SSC/prop/data); the current OpenQP branch enables the full nc-CV kernel set there. No separate nc/cv keys.
+- `nc-mrsf` / `cv-mrsf` / `nc-cv-mrsf` -> the same `tdhf` input with
+  `[tdhf]type` set to that spelling; OpenQP 1.4 expands the alias into the
+  kernel switches (`nc_kernel=2`, `cv4os/cv4os_full`, and the nc-CV Q/P-Q
+  kernels). Underscore spellings are accepted. `nccv=true` is the legacy
+  alias for `nc-cv-mrsf`.  The alias also enables `nc_spc`, which OpenQP
+  defines for excitation energies and gradients only; on `soc`/`ssc`/
+  `data`/`prop`/`nac` the skill writes `type=mrsf` plus the same kernel
+  switches explicitly, without `nc_spc`.
 
 ### Spin-orbit coupling (OpenQP 1.3)
 
@@ -97,17 +104,21 @@ them to `computed_charges[0]`.  All three QM/MM paths (standalone energy,
 standalone gradient, prop/data) are espf-only; OpenQP no longer writes a
 `qmmm.json` anywhere.
 
-nc-CV NAC (`nccv=true`) is answered by the numerical-overlap route: OpenQP
-rewrites the request to NACME, warns that the c-cv contribution is absent,
-and writes `nacme`/`dcme`; the skill returns those matrices (the `nac`
-vector stays empty).  A single `nac` request with nccv=true is routed to the
-all-in-one data path so it can use that route.
+A two-manifold NAC request is written as per-ladder selectors
+(`[properties]nac_s` / `nac_t`), which OpenQP 1.4 answers with
+`<project>.nac_<ladder>_<i>_<j>` vectors.  The analytic static-NAC driver
+implements the singlet ladder only, so a triplet pair needs
+`nac_algorithm=numerical`; the quintet ladder has no static-NAC route and
+is refused before the deck is written.  A single-ladder `mrsf_nac` keeps
+the `[nac] states` + `[properties]nac=nac` form and writes
+`<project>.nac_<i>_<j>`.
 
 ### SSC, all-in-one and QM/MM embedding
 
 - `mrsf_ssc` (runtype=ssc) is the standalone SOC+SSC state-interaction entry
-  point; it computes no derivatives.  `sscme` (ns*nq*5) is collapsed to one
-  value per declared S-Q pair and returned as `ssc`.
+  point; it computes no derivatives.  `<project>.sscme` (ns*nq*5 rows of
+  `S_index Q_index M V_SQ(cm-1)`) is collapsed over the five M components to
+  one value per declared S-Q pair and returned as `ssc`.
 - `mrsf_all_in_one` (runtype=data, or prop for `nac_type=dcm`) writes
   `[properties] ssc=true`, `nac=nacme` for `nac_type=dcm`, `soc=true` and
   the per-ladder gradient selectors.  `nac=nac` is refused together with
@@ -115,6 +126,9 @@ all-in-one data path so it can use that route.
   HF/DFT keep `grad=0` as the real ground-state gradient.
 - `nstate_q` sizes the quintet ladder; an SSC request accepts `state_spin=4`
   rows.  T-Q/Q-Q per-pair results are not returned yet.
+- QM/MM prop/data gradients are wired for the S/T ladders in OpenQP 1.4;
+  a quintet gradient request is refused before the deck is written (its
+  energy and SSC coupling still come from the same run).
 - QMMM/ONIOM: the framework hands `external_potential` (V/E field) or
   `point_charges`; the skill writes `[qmmm]external_field` JSON (field or
   charge rows) and `qmmm_flag=true`.  `espf_<ladder>_<root>` supplies the
@@ -177,8 +191,10 @@ results = backend.calculate(atoms, new_coordinates, target_states=[1])
 
 Key calculation fields (see `schema/config.py` for the full list):
 
-- `profile`, `method` (hf/tddft/mrsf), `basis`, `functional`
-- `td_type` (tda/rpa, default tda; forced to mrsf for the mrsf method)
+- `profile`, `method` (hf/tddft/mrsf/nc-mrsf/cv-mrsf/nc-cv-mrsf),
+  `basis`, `functional`
+- `td_type` (tda/rpa for tddft; forced to the method spelling for the
+  MRSF family, which OpenQP expands from `[tdhf] type`)
 - `scf_type` (auto-derived: rhf/rohf; forced rohf for mrsf), `scf_maxit`, `scf_converge`
 - `td_maxit`, `td_converge`, `nstate`, `target_states`
 - Spin-orbit run controls: `dosoc` (the framework `&md` spelling; the
@@ -195,6 +211,10 @@ Key calculation fields (see `schema/config.py` for the full list):
   `diis -> soscf -> trah`, since naming one stage replaces the chain).
 - `guess_type` (default auto), `nac_type` (ktdc, dcm or nac; default
   ktdc; the framework spelling `nactype` is accepted as an alias).
+- `nac_algorithm` ('' = leave OpenQP's auto route; `auto`, `analytical`
+  or `numerical` renders `[nac] type`).  The analytic route requires a
+  gas-phase plain MRSF singlet and conv <= 1e-8; the skill tightens the
+  default 1e-6 thresholds and refuses an explicit looser value.
   In nonadiabatic_dynamics profiles: `ktdc` = runtype=data, per-step
   energies + gradients only (the framework kTDC integrator estimates
   the coupling from the energy curvature); `dcm` = runtype=prop
@@ -279,36 +299,42 @@ an orbital json (or use ktdc, which needs no orbital continuation).
 ## Result Reading (export mechanism)
 
 All profiles except frequency set `[properties]export=true` with an empty
-title, so OpenQP dumps results into fixed-name text files in the calcdir.
+title.  OpenQP 1.4 names every table
+
+    <project>.<stem>[_<s|t|q>][_<i>[_<j>]]
+
+where `<project>` is the calculation name (`[properties] title` is empty).
 Frequency profiles set `export=false` because OpenQP's IR/Raman intensity
 child runs with `log=/dev/null`; its Hessian/frequency block is read from
 `<project>.json` instead.
 
-- `energies` — state energies (one per line)
-- `grad_<i>` — gradient of state index i (hf ground state = `grad_0`,
-  other methods: framework state k -> `grad_{k+1}`)
-- `nacme` / `dcme` — NACME / DCME matrices (`nac_type=dcm`, runtype=prop)
-- `nac_<i>_<j>` — NAC vector for a single 1-based state pair
-  (`nac_type=nac`, runtype=nac)
+- `<project>.energies` — state energies (one per line)
+- `<project>.grad_<i>` — gradient of state index i (hf ground state =
+  `grad_0`, other methods: framework state k -> `grad_{k+1}`)
+- `<project>.nacme` / `<project>.dcme` — NACME / DCME matrices
+  (`nac_type=dcm`, runtype=prop)
+- `<project>.nac_<i>_<j>` — NAC vector for a single 1-based state pair
+  (`nac_type=nac`, runtype=nac); a two-manifold run labels it
+  `<project>.nac_s_<i>_<j>` / `nac_t_...`
+- `<project>.socme` — spin-orbit table: one row per (singlet, triplet, Ms)
+  with `S_index T_index Ms Re Im Absolute`, indices counting **from 0 within
+  each ladder**, Ms over -1/0/+1, cm-1. Collapsed to one magnitude per
+  declared pair, `sqrt(sum Ms Absolute^2)`, in `soc_pair_map` order.
+- `<project>.sscme` — S-Q table: one row per (singlet, quintet, M=-2..+2)
+  with `S_index Q_index M V_SQ(cm-1)`; collapsed over M to one value per
+  declared pair.
 - `opt.xyz`, `opt_status.txt` — optimized geometry and iteration table
-- `$OPENQP_PROJECT.json` — hessian (`hess`), frequencies and normal modes
-  (`frequency_modes`) for a frequency run; the older `$OPENQP_PROJECT.hess.json`
-  sidecar is read as a fallback
-- `socme` — spin-orbit table: one row per (singlet, triplet, Ms) with
-  `S_index T_index Ms Re Im Absolute`, indices counting **from 0 within each
-  ladder**, Ms over -1/0/+1, values in cm-1 (the header names the unit). The
-  skill returns one magnitude per declared pair, `sqrt(sum Ms Absolute^2)`,
-  in `soc_pair_map` order.
+  (bare names; ESPF charges are bare too, `espf_<ladder>_<root>`)
+- `<project>.json` — hessian (`hess`), frequencies and normal modes
+  (`frequency_modes`) for a frequency run; the older
+  `<project>.hess.json` sidecar is read as a fallback
 
 A run that solves both spin ladders does **not** write the unlabelled names
-above. Each manifold is published under its own label - `energies_s`,
+above. Each manifold is published under its own label - `<project>.energies_s`,
 `energies_t`, `grad_s_<i>`, `grad_t_<i>`, `nacme_s`, `dcme_t` - and the
 unlabelled stem is left for the numerical-differentiation parent to hand
 results to its displaced workers. Row 0 of each energy file is that ladder's
-internal MRSF reference, not a surface. Measured on a C2H4/sto-3g MRSF run
-with two singlets and two triplets: `socme` holds 2 x 2 x 3 = 12 rows, its
-(S, T, Ms) labels match the log's own singlet-triplet table row for row, and
-`Absolute` agrees with the printed value to 4.1e-13.
+internal MRSF reference, not a surface.
 
 The parser reads these files only; the log is checked solely for
 completion/convergence markers.

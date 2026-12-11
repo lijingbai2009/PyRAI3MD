@@ -22,6 +22,8 @@ spins, and derivation of SCF/TD calculation types.
 
 
 from .config import SkillConfig, System, Calculation, Properties
+from .method import base_method, canonical_method, is_mrsf_method, mrsf_kernel
+from .reference import DEFAULT_CONVERGENCE
 from .reference import STATE_LABEL
 from .reference import PERIODIC_TABLE
 
@@ -49,6 +51,9 @@ def normalize(config: SkillConfig) -> SkillConfig:
     work.update(config.calculation.model_dump())
     work.update(config.properties.model_dump())
 
+    # Canonical method spelling and the legacy nccv alias
+    work = derive_method(work)
+
     # Verify the electronic structure of the system
     work = verify_electronic_structure(work)
 
@@ -64,6 +69,7 @@ def normalize(config: SkillConfig) -> SkillConfig:
     work = derive_td_type(work)
     work = derive_functional(work)
     work = derive_nac_type(work)
+    work = resolve_analytic_conv(work)
 
     # Write results back to the appropriate submodels
     system_updates = {k: work[k] for k in System.model_fields if k in work}
@@ -75,6 +81,42 @@ def normalize(config: SkillConfig) -> SkillConfig:
         'calculation': config.calculation.model_copy(update=calc_updates),
         'properties': config.properties.model_copy(update=props_updates),
     })
+
+
+def derive_method(data: dict) -> dict:
+    """Canonicalize the method and fold the legacy nccv alias into it.
+
+    OpenQP 1.4 takes the MRSF kernel as a [tdhf] type alias, so the
+    skill carries it on the method: 'mrsf', 'nc-mrsf', 'cv-mrsf' or
+    'nc-cv-mrsf'.  `nccv=true` is the older nc-cv spelling and keeps
+    working by selecting 'nc-cv-mrsf'; the flag is written back so the
+    builder/parser branches that still read it stay in agreement.
+
+    Parameters
+    ----------
+    data : dict
+        Configuration dictionary.
+
+    Returns
+    -------
+    dict
+        Updated configuration with the canonical method and nccv.
+    """
+    method = canonical_method(data.get('method') or 'tddft')
+    nccv = bool(data.get('nccv'))
+
+    if nccv:
+        if method == 'mrsf':
+            method = 'nc-cv-mrsf'
+        elif method != 'nc-cv-mrsf':
+            raise ValueError(
+                "nccv=true selects nc-cv-mrsf, an MRSF kernel; got "
+                "method=%r. Use method 'mrsf' (with nccv=true), "
+                "'nc-cv-mrsf', or drop nccv." % (method,))
+
+    data['method'] = method
+    data['nccv'] = method == 'nc-cv-mrsf'
+    return data
 
 
 def verify_electronic_structure(data: dict) -> dict:
@@ -251,6 +293,14 @@ def verify_state_spin(data: dict) -> dict:
     natom = data['natom']
     multiplicity = data['multiplicity']
     state_spin = data['state_spin']
+
+    # The NC transverse kernel has no quintet term; name that boundary
+    # here rather than letting the 0/2 vocabulary report it.
+    if mrsf_kernel(data.get('method', 'hf')) == 'nc' and 4 in state_spin:
+        raise ValueError(
+            "openqp: nc-MRSF quintet targets are not admitted: the NC "
+            "transverse kernel has no quintet term. Use cv-mrsf or "
+            "nc-cv-mrsf for a quintet, or drop the quintet row.")
 
     # singlet system.  A quintet row is a legitimate SSC request; a plain
     # singlet-triplet run keeps the historical 0/2 vocabulary.
@@ -486,7 +536,7 @@ def derive_scf_type(data: dict) -> dict:
     multiplicity = data['multiplicity']
     scf_type = data.get('scf_type', '').lower()
 
-    if method == 'mrsf':
+    if is_mrsf_method(method):
         data['scf_type'] = 'rohf'
     elif scf_type in ('rhf', 'rohf', 'uhf'):
         data['scf_type'] = scf_type
@@ -518,19 +568,16 @@ def derive_td_type(data: dict) -> dict:
     """
     method = data['method']
     td_type = data.get('td_type', 'tda').lower()
-    nccv = bool(data.get('nccv'))
 
-    if method == 'mrsf':
-        data['td_type'] = 'nc-cv-mrsf' if nccv else 'mrsf'
+    if is_mrsf_method(method):
+        # OpenQP 1.4 accepts each kernel spelling as a [tdhf] type alias
+        # and expands it into the kernel switches itself.
+        data['td_type'] = method
     elif method == 'tddft':
-        if nccv:
-            raise ValueError("nccv=true requires method mrsf (nc-cv-mrsf).")
         if td_type not in ('rpa', 'tda'):
             raise ValueError(f"tddft method requires td_type rpa or tda, got '{td_type}'.")
         data['td_type'] = td_type
     else:
-        if nccv:
-            raise ValueError("nccv=true requires method mrsf (nc-cv-mrsf).")
         data['td_type'] = ''
 
     return data
@@ -606,5 +653,93 @@ def derive_nac_type(data: dict) -> dict:
             # energy+gradient data path.
             nac_type = 'ktdc'
         data['nac_type'] = nac_type
+
+    return data
+
+
+def _static_nac_requested(data: dict) -> bool:
+    """True when this profile asks for static NAC vectors."""
+    profile = str(data.get('profile', '') or '').lower()
+    nac_type = str(data.get('nac_type', '') or '').lower()
+    if nac_type == 'dcm':
+        return False
+    if profile == 'mrsf_nac':
+        return nac_type != 'dcm'
+    if profile in ('mrsf_all_in_one', 'mrsf_nonadiabatic_dynamics'):
+        return nac_type == 'nac'
+    return False
+
+
+def _embedding_flag(value) -> bool:
+    """Truthiness of the embedding/charge switches ('none' is off)."""
+    if isinstance(value, str):
+        return value.strip().lower() not in ('', 'none', 'false', '0', 'no', 'off')
+    return bool(value)
+
+
+def resolve_analytic_conv(data: dict) -> dict:
+    """Tighten the convergence thresholds an analytic NAC run requires.
+
+    OpenQP's static-NAC route resolves 'auto' to the analytic driver for a
+    plain gas-phase singlet MRSF calculation (the NC/CV kernels and QM/MM
+    stay numerical).  The input checker then demands scf/tadhf conv
+    <= 1e-8, while this skill always writes a number; leaving the schema
+    default 1e-6 therefore turns the run into an input-checker error.
+    The default value is tightened to 1e-8 here; a value the user set
+    looser than 1e-8 is refused with the engine's own sentence.
+
+    Parameters
+    ----------
+    data : dict
+        Configuration dictionary, after the NAC type is normalized.
+
+    Returns
+    -------
+    dict
+        Updated configuration with analytic-safe convergence thresholds.
+    """
+    if not _static_nac_requested(data):
+        return data
+
+    algorithm = str(data.get('nac_algorithm', '') or '').strip().lower()
+    if algorithm not in ('', 'auto', 'analytical', 'numerical'):
+        raise ValueError(
+            "nac_algorithm must be '', 'auto', 'analytical' or 'numerical'; "
+            "got %r." % (data.get('nac_algorithm'),))
+    if algorithm == 'numerical':
+        return data
+
+    method = data.get('method', '')
+    if not is_mrsf_method(method):
+        return data
+
+    embedded = any(_embedding_flag(data.get(key)) for key in
+                   ('embedding', 'point_charges', 'external_potential',
+                    'external_field_file'))
+    auto_numerical = (algorithm in ('', 'auto')
+                      and (mrsf_kernel(method) != 'plain'
+                           or embedded
+                           or int(data.get('scal_rel', 0) or 0) > 0))
+    if auto_numerical:
+        return data
+
+    if int(data.get('nstate', 1) or 1) < 2:
+        raise ValueError(
+            "openqp: an analytical NAC run needs at least two states "
+            "(nstate=%r); raise nstate or set nac_algorithm='numerical'."
+            % (data.get('nstate'),))
+
+    for name, default_key in (('scf_converge', 'scf_conv'),
+                              ('td_converge', 'td_conv')):
+        value = float(data.get(name) or 0)
+        default = float(DEFAULT_CONVERGENCE[default_key])
+        if value == default:
+            data[name] = 1e-8
+        elif value > 1e-8 or value <= 0:
+            raise ValueError(
+                "openqp: analytical NAC requires a finite, positive "
+                "convergence threshold <= 1e-8; %s=%r. Set it to 1e-8 or "
+                "tighter, or set nac_algorithm='numerical'."
+                % (name, data.get(name)))
 
     return data

@@ -27,6 +27,7 @@ State index conventions (verified against the OpenQP source):
 
 import os
 
+from ...schema.method import base_method, is_mrsf_method
 from ..templates.openqp_templates import (
     INPUT_TEMPLATE,
     GUESS_TEMPLATE,
@@ -138,10 +139,10 @@ def build_input_section(config, workflow) -> str:
     method = config.method
     project = config.project
 
-    oqp_method = 'hf' if method == 'hf' else 'tdhf'
+    oqp_method = 'hf' if base_method(method) == 'hf' else 'tdhf'
 
     functional_line = ''
-    if method in ('tddft', 'mrsf'):
+    if base_method(method) in ('tddft', 'mrsf'):
         functional_line = f"\nfunctional={config.functional}"
 
     # The two-electron spin-orbit term is not available with
@@ -164,10 +165,6 @@ def build_input_section(config, workflow) -> str:
     system2_block = ''
     needs_system2 = (
         workflow.runtype in ('data', 'prop') and config.nac_type == 'dcm')
-    # nc-CV NAC is answered by the numerical overlap route (OpenQP rewrites
-    # the request to NACME), which reads the previous geometry.
-    if config.nccv and workflow.has_nac:
-        needs_system2 = True
     if needs_system2:
         coords = (config.system2
                   if len(config.system2) == len(config.atoms)
@@ -249,7 +246,7 @@ def build_scf_section(config, workflow) -> str:
     str
         [scf] section content.
     """
-    if config.method == 'mrsf':
+    if is_mrsf_method(config.method):
         multiplicity = 3
     else:
         multiplicity = config.multiplicity
@@ -295,11 +292,11 @@ def build_tdhf_section(config, workflow) -> str:
     str
         [tdhf] section content, empty for the hf method.
     """
-    if config.method == 'hf':
+    if base_method(config.method) == 'hf':
         return ''
 
     multiplicity_line = ''
-    if config.method == 'mrsf':
+    if is_mrsf_method(config.method):
         multiplicity_line = '\nmultiplicity=1'
 
     # A two-manifold run sizes each ladder on its own.  [tdhf]nstate then
@@ -315,16 +312,26 @@ def build_tdhf_section(config, workflow) -> str:
         if config.nstate_q:
             ladder_line += f"\nnstate_q={config.nstate_q}"
 
-    # normalize() spells nccv=true as nc-cv-mrsf; the current OpenQP branch
-    # accepts that alias (and its full kernel set) on every response driver,
-    # including SOC/SSC/prop/data.
+    # The nc-cv-mrsf alias also enables nc_spc, which OpenQP 1.4 defines
+    # for excitation energies and gradients only (an SSC/SOC run aborts on
+    # it).  Coupling and property drivers therefore spell the same kernel
+    # explicitly, leaving nc_spc out.
+    td_type = config.td_type
+    kernel_line = ''
+    if td_type == 'nc-cv-mrsf' and workflow.runtype not in (
+            'energy', 'grad', 'optimize', 'hess'):
+        td_type = 'mrsf'
+        kernel_line = ('\nnc_kernel=2\ncv4os=true\ncv4os_full=true'
+                       '\ncv_nc_qkernel=true\ncv_nc_pqkernel=true')
+
     return TDHF_TEMPLATE.format(
-        td_type=config.td_type,
+        td_type=td_type,
         nstate=nstate,
         td_maxit=config.td_maxit,
         td_converge=config.td_converge,
         multiplicity_line=multiplicity_line,
         ladder_line=ladder_line,
+        kernel_line=kernel_line,
     )
 
 
@@ -388,6 +395,44 @@ def quintet_selectors(config):
     return sorted(set(roots))
 
 
+def nac_ladder_pairs(config):
+    """Split the requested NAC pairs by spin ladder.
+
+    A two-manifold run names its static NAC vectors per ladder
+    (`nac_s` / `nac_t` / `nac_q`), because a flat state index cannot say
+    which ladder it counts.  The framework lists states singlet-then-
+    triplet-then-quintet, and roots count from 1 within each ladder.
+
+    Returns
+    -------
+    dict
+        {'s': [[i, j], ...], 't': [...], 'q': [...]} of ladder roots.
+    """
+    pairs = [list(pair) for pair in config.target_nac_pair if len(pair) == 2]
+    if not pairs:
+        pairs = [list(pair) for pair in config.nac_pair_map if len(pair) == 2]
+
+    sizes = {'s': config.nstate_s, 't': config.nstate_t, 'q': config.nstate_q}
+    offsets = {'s': 0, 't': sizes['s'], 'q': sizes['s'] + sizes['t']}
+    split = {'s': [], 't': [], 'q': []}
+    for pair in pairs:
+        a, b = sorted(int(value) for value in pair)
+        for label in ('s', 't', 'q'):
+            start = offsets[label]
+            if start <= a < start + sizes[label]:
+                if not b < start + sizes[label]:
+                    raise ValueError(
+                        "openqp: NAC pair %r spans two spin ladders; a "
+                        "cross-ladder pair is an SOC/SSC channel." % (pair,))
+                split[label].append([a - start + 1, b - start + 1])
+                break
+        else:
+            raise ValueError(
+                "openqp: NAC pair %r lies outside the declared spin ladders."
+                % (pair,))
+    return split
+
+
 def build_properties_section(config, workflow) -> str:
     """Build the [properties] section.
 
@@ -424,7 +469,7 @@ def build_properties_section(config, workflow) -> str:
     str
         [properties] section content.
     """
-    method = config.method
+    method = base_method(config.method)
     target_states = config.target_states
     lines = []
 
@@ -459,7 +504,17 @@ def build_properties_section(config, workflow) -> str:
         if config.nac_type == 'dcm':
             lines.append('nac=nacme')
         elif config.nac_type == 'nac':
-            lines.append('nac=nac')
+            if workflow.two_manifold:
+                # Per-ladder static-NAC selectors: a two-manifold run
+                # publishes each ladder under its own label, and
+                # properties.nac cannot name which ladder a pair counts.
+                for label, roots in nac_ladder_pairs(config).items():
+                    if roots:
+                        lines.append('nac_%s=%s' % (
+                            label,
+                            ','.join('%d %d' % (i, j) for i, j in roots)))
+            else:
+                lines.append('nac=nac')
 
     if str(getattr(config, 'charge_fit', '') or '').lower() == 'resp':
         lines.append('scf_prop=resp')
@@ -519,12 +574,15 @@ def build_nac_section(config, workflow) -> str:
     else:
         states = ','.join(f'{a + 1} {b + 1}' for a, b in pairs)
     bp = 'true' if config.nac_bp else 'false'
+    algorithm = str(getattr(config, 'nac_algorithm', '') or '').strip().lower()
+    type_line = f"\ntype={algorithm}" if algorithm else ''
 
     return NAC_TEMPLATE.format(
         dt=config.nac_dt,
         dx=config.nac_dx,
         states=states,
         bp=bp,
+        type_line=type_line,
     )
 
 
@@ -548,7 +606,7 @@ def build_optimize_section(config, workflow) -> str:
     """
     target_states = config.target_states
 
-    if config.method == 'hf':
+    if base_method(config.method) == 'hf':
         istate = 0
     else:
         istate = sorted(target_states)[0] + 1
@@ -585,7 +643,7 @@ def build_hess_section(config, workflow) -> str:
     """
     target_states = config.target_states
 
-    if config.method == 'hf':
+    if base_method(config.method) == 'hf':
         state = 0
     else:
         state = sorted(target_states)[0] + 1

@@ -245,6 +245,9 @@ class Calculation(BaseModel):
     nac_dt: float = DEFAULT['nac_dt']
     nac_dx: float = DEFAULT['nac_dx']
     nac_bp: bool = DEFAULT['nac_bp']
+    # Static-NAC algorithm -> [nac] type ('', 'auto', 'analytical',
+    # 'numerical').  Empty writes nothing and leaves OpenQP's auto route.
+    nac_algorithm: str = DEFAULT['nac_algorithm']
 
     # Target states
     target_states: List[int] = DEFAULT['target_states']

@@ -91,10 +91,10 @@ class TestParserReportsTheDeclaredLadder(unittest.TestCase):
     def _calcdir(tmp, lines, gradients=(1, 2, 3)):
         with open(os.path.join(tmp, 'calc.log'), 'w') as handle:
             handle.write('OpenQP finished normally\n')
-        with open(os.path.join(tmp, 'energies'), 'w') as handle:
+        with open(os.path.join(tmp, 'calc.energies'), 'w') as handle:
             handle.write(''.join('%s\n' % value for value in lines))
         for state in gradients:
-            with open(os.path.join(tmp, 'grad_%d' % state), 'w') as handle:
+            with open(os.path.join(tmp, 'calc.grad_%d' % state), 'w') as handle:
                 for _ in range(len(ATOMS)):
                     handle.write('    %.10f    0.0    0.0\n' % (0.1 * state))
 

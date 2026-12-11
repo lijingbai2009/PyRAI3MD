@@ -79,7 +79,7 @@ TDHF_TEMPLATE = """[tdhf]
 type={td_type}
 nstate={nstate}
 maxit={td_maxit}
-conv={td_converge}{multiplicity_line}{ladder_line}"""
+conv={td_converge}{multiplicity_line}{ladder_line}{kernel_line}"""
 
 # [properties] section. export=true with an empty title gives fixed
 # export file names that the parser reads. selector_line lists the states
@@ -111,7 +111,7 @@ NAC_TEMPLATE = """[nac]
 dt={dt}
 dx={dx}
 states={states}
-bp={bp}"""
+bp={bp}{type_line}"""
 
 # [optimize] section. istate follows the grad index convention:
 # hf ground state = 0, otherwise target state k -> k+1.

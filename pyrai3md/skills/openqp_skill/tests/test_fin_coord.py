@@ -46,7 +46,7 @@ class TestOptimizedGeometryReachesTheFramework(unittest.TestCase):
                         [0.0, 1.0, 1.0]])
             _write_xyz(os.path.join(calcdir, 'opt.xyz'), 'Geom 2',
                        FINAL)
-            with open(os.path.join(calcdir, 'energies'), 'w') as handle:
+            with open(os.path.join(calcdir, 'demo.energies'), 'w') as handle:
                 handle.write('-77.0\n')
             with open(os.path.join(calcdir, 'opt_status.txt'), 'w') as handle:
                 handle.write(' step energy rms_g\n 2 -77.1 0.01\n')
@@ -63,7 +63,7 @@ class TestOptimizedGeometryReachesTheFramework(unittest.TestCase):
         with tempfile.TemporaryDirectory() as calcdir:
             _write_xyz(os.path.join(calcdir, 'demo.xyz'), 'input', FINAL)
             _write_xyz(os.path.join(calcdir, 'opt.xyz'), 'Geom 2', FINAL)
-            with open(os.path.join(calcdir, 'energies'), 'w') as handle:
+            with open(os.path.join(calcdir, 'demo.energies'), 'w') as handle:
                 handle.write('-77.0\n')
             with open(os.path.join(calcdir, 'demo.log'), 'w') as handle:
                 handle.write('PyOQP: Geometry Optimization Has Not Converged. '

@@ -27,6 +27,7 @@ from .config import SkillConfig, Calculation, Environment
 from .method import AVAILABLE_METHOD
 from .method import PROFILE_METHOD_MAP
 from .method import PROFILE_TASK_MAP
+from .method import base_method, canonical_method, is_mrsf_method, mrsf_kernel
 from .reference import AVAILABLE_BASIS
 from .reference import AVAILABLE_FUNCTIONALS
 from .reference import AVAILABLE_PROFILES
@@ -60,6 +61,10 @@ def validate(config: SkillConfig) -> SkillConfig:
             "support periodic boundary conditions (pbc=%r); disable pbc "
             "or use a periodic backend (cp2k / xtb / lammps)." % (_pbc,))
 
+    # The NC transverse kernel has no quintet term; refuse it before the
+    # generic spin check would report a less precise reason.
+    validate_nc_quintet(config.system, config.calculation)
+
     # A state list that names a triplet is refused before an input file is
     # written, unless the run is the two-manifold kind that can ask for one.
     validate_requested_spins(config.system, is_two_manifold(config.calculation))
@@ -67,6 +72,13 @@ def validate(config: SkillConfig) -> SkillConfig:
     # Spin-orbit runs carry the engine's own preconditions, checked here so an
     # unsupported combination fails at parse time instead of in a remote job.
     validate_soc(config.system, config.calculation)
+
+    # Static-NAC algorithm and per-ladder pair selectors.
+    validate_nac_algorithm(config.system, config.calculation)
+    validate_per_ladder_nac(config.system, config.calculation)
+
+    # OpenQP 1.4 wires QM/MM prop/data gradients for the S/T ladders only.
+    validate_embedded_quintet_gradient(config.system, config.calculation)
 
     # Build a flat work dict from the submodels that validators touch
     work = {}
@@ -148,13 +160,13 @@ def validate_soc(system, calculation) -> None:
     if not soc_is_requested(calculation):
         return
 
-    method = str(getattr(calculation, 'method', '') or '').lower()
-    if method != 'mrsf':
+    method = canonical_method(getattr(calculation, 'method', '') or 'mrsf')
+    if not is_mrsf_method(method):
         raise ValueError(
             "openqp: spin-orbit coupling is computed on the MRSF response, "
             "which answers the singlet and triplet ladders from one triplet "
             "ROHF reference; method=%r has no second ladder to couple. Use "
-            "method 'mrsf'." % (method,))
+            "method 'mrsf' or an nc-/cv-mrsf variant." % (method,))
 
     # The triplet ROHF reference is not the system's multiplicity: a molecule
     # like water stays multiplicity 1 (its ground state is what state_spin
@@ -273,6 +285,191 @@ def validate_requested_spins(system, two_manifold=False) -> None:
             "grad_t list), or drop the triplet row" % (spins,))
 
 
+def _static_nac(calculation) -> bool:
+    """True when this run asks for static NAC vectors."""
+    profile = str(getattr(calculation, 'profile', '') or '').lower()
+    nac_type = str(getattr(calculation, 'nac_type', '') or '').lower()
+    if nac_type == 'dcm':
+        return False
+    if profile == 'mrsf_nac':
+        return True
+    if profile in ('mrsf_all_in_one', 'mrsf_nonadiabatic_dynamics'):
+        return nac_type == 'nac'
+    return False
+
+
+def validate_nc_quintet(system, calculation) -> None:
+    """Refuse a quintet target on the NC-only kernel.
+
+    The NC transverse kernel carries no quintet term; OpenQP names the
+    boundary itself.  CV and nc-CV (cv4os_full, optionally with the Q and
+    P-Q kernels) admit the quintet ladder.
+    """
+    method = canonical_method(getattr(calculation, 'method', '') or 'mrsf')
+    if mrsf_kernel(method) != 'nc':
+        return
+    spins = [int(value) for value in (getattr(system, 'state_spin', None) or [])]
+    nstate_q = int(getattr(system, 'nstate_q', 0) or 0)
+    grad_q = getattr(calculation, 'grad_q', None) or []
+    if 4 in spins or nstate_q or grad_q:
+        raise ValueError(
+            "openqp: nc-MRSF quintet targets are not admitted: the NC "
+            "transverse kernel has no quintet term. Use cv-mrsf or "
+            "nc-cv-mrsf for a quintet, or drop the quintet row.")
+
+
+def validate_nac_algorithm(system, calculation) -> None:
+    """Check an explicit analytical static-NAC request against engine scope."""
+    if not _static_nac(calculation):
+        return
+    algorithm = str(getattr(calculation, 'nac_algorithm', '') or '').strip().lower()
+    if algorithm != 'analytical':
+        return
+
+    method = canonical_method(getattr(calculation, 'method', '') or 'mrsf')
+    if not is_mrsf_method(method):
+        raise ValueError(
+            "openqp: analytical NAC requires the MRSF response; got "
+            "method=%r." % (method,))
+
+    if str(getattr(calculation, 'nac_type', '') or '').lower() == 'dcm':
+        raise ValueError(
+            "openqp: nac_type 'dcm' is the NACME overlap workflow; it has "
+            "no analytical NAC vector. Use nac_algorithm='numerical' or drop "
+            "dcm.")
+
+    def _flag(value):
+        if isinstance(value, str):
+            return value.strip().lower() not in ('', 'none', 'false', '0', 'no', 'off')
+        return bool(value)
+
+    embedded = any(_flag(getattr(system, key, None)) for key in
+                   ('embedding', 'point_charges', 'external_potential',
+                    'external_field_file'))
+    if embedded:
+        raise ValueError(
+            "openqp: automatic full-system analytical NAC is qualified for "
+            "gas phase only; this run carries a QM/MM embedding.")
+    if int(getattr(calculation, 'scal_rel', 0) or 0) > 0:
+        raise ValueError(
+            "openqp: the analytic relativistic NAC derivative is "
+            "unavailable; use scal_rel=0 or nac_algorithm='numerical'.")
+    if int(getattr(system, 'nstate', 1) or 1) < 2:
+        raise ValueError(
+            "openqp: analytical NAC requires at least two states; raise "
+            "nstate or use nac_algorithm='numerical'.")
+    functional = str(getattr(calculation, 'functional', '') or '').lower()
+    if mrsf_kernel(method) in ('cv', 'nc-cv') and functional != 'bhhlyp':
+        raise ValueError(
+            "openqp: the qualified static CV analytical NAC uses full-range "
+            "BHHLYP; got functional=%r. Use bhhlyp or "
+            "nac_algorithm='numerical'." % (functional,))
+
+
+def validate_per_ladder_nac(system, calculation) -> None:
+    """Check the per-ladder static-NAC split used by a two-manifold run.
+
+    OpenQP 1.4 reads `nac_s` / `nac_t` / `nac_q` state pairs on the
+    prop/data paths.  The skill writes them only for a two-manifold run,
+    where every export is ladder-labelled.  A pair must stay inside one
+    ladder (cross-spin pairs are SOC/SSC channels), the quintet ladder has
+    no NAC route, and the analytic driver implements the singlet ladder
+    only.
+    """
+    if not is_two_manifold(calculation):
+        return
+    if not _static_nac(calculation):
+        return
+
+    spins = [int(value) for value in (getattr(system, 'state_spin', None) or [])]
+    counts = {'s': spins.count(0), 't': spins.count(2), 'q': spins.count(4)}
+    sizes = {label: int(getattr(system, 'nstate_' + label, 0) or counts[label])
+             for label in ('s', 't', 'q')}
+    offsets = {'s': 0, 't': sizes['s'], 'q': sizes['s'] + sizes['t']}
+
+    pairs = [list(pair) for pair in
+             (getattr(calculation, 'target_nac_pair', None) or [])
+             if len(pair) == 2]
+    if not pairs:
+        pairs = [list(pair) for pair in (getattr(system, 'nac_pair_map', None) or [])
+                 if len(pair) == 2]
+
+    algorithm = str(getattr(calculation, 'nac_algorithm', '') or '').strip().lower()
+    for pair in pairs:
+        a, b = sorted(int(value) for value in pair)
+        labels = []
+        for index in (a, b):
+            if index < offsets['s'] + sizes['s']:
+                labels.append('s')
+            elif index < offsets['q']:
+                labels.append('t')
+            elif index < offsets['q'] + sizes['q']:
+                labels.append('q')
+            else:
+                raise ValueError(
+                    "openqp: NAC pair %r names state %d outside the declared "
+                    "ladders (%d singlet, %d triplet, %d quintet)."
+                    % (pair, index, sizes['s'], sizes['t'], sizes['q']))
+        if labels[0] != labels[1]:
+            raise ValueError(
+                "openqp: NAC pair %r spans two spin ladders; a cross-ladder "
+                "pair is an SOC/SSC channel, not a NAC vector. Declare the "
+                "pair inside one ladder or move it to the coupling channel."
+                % (pair,))
+        label = labels[0]
+        if label == 'q':
+            raise ValueError(
+                "openqp: quintet static NAC vectors are not implemented; "
+                "drop the quintet NAC pair or use an S/T overlap-coupling "
+                "workflow.")
+        if label == 't' and algorithm == 'analytical':
+            raise ValueError(
+                "openqp: analytical NAC implements the singlet ladder only; "
+                "a triplet-ladder pair needs nac_algorithm='numerical'.")
+        roots = [index - offsets[label] + 1 for index in (a, b)]
+        if max(roots) > sizes[label]:
+            raise ValueError(
+                "openqp: NAC pair %r asks for %s-ladder root %d but that "
+                "ladder converges %d root(s)."
+                % (pair, label, max(roots), sizes[label]))
+
+
+def validate_embedded_quintet_gradient(system, calculation) -> None:
+    """Refuse a quintet gradient on the embedded prop/data path.
+
+    OpenQP's QM/MM gradient hook is connected for `grad_s` / `grad_t`
+    only; requesting the quintet ladder there stops the run with
+    "QM/MM prop/data gradients are wired for grad_s/grad_t only".
+    """
+    profile = str(getattr(calculation, 'profile', '') or '').lower()
+    if profile not in ('mrsf_all_in_one', 'mrsf_nonadiabatic_dynamics'):
+        return
+
+    def _flag(value):
+        if isinstance(value, str):
+            return value.strip().lower() not in ('', 'none', 'false', '0', 'no', 'off')
+        return bool(value)
+
+    embedded = any(_flag(getattr(system, key, None)) for key in
+                   ('embedding', 'point_charges', 'external_potential',
+                    'external_field_file'))
+    if not embedded:
+        return
+
+    n_s = int(getattr(system, 'nstate_s', 0) or 0)
+    n_t = int(getattr(system, 'nstate_t', 0) or 0)
+    roots = list(getattr(calculation, 'grad_q', None) or [])
+    roots += [int(state) - n_s - n_t + 1
+              for state in (getattr(calculation, 'target_states', None) or [])
+              if int(state) >= n_s + n_t]
+    if roots:
+        raise ValueError(
+            "openqp: QM/MM prop/data gradients are wired for grad_s/grad_t "
+            "only; grad_q is not connected yet. Drop the quintet gradient "
+            "(the SSC coupling and its energy still come from the same "
+            "run), or run that ladder separately with runtype=grad.")
+
+
 def validate_method(data: dict) -> dict:
     """Verify that the profile, method, basis, and functional are valid.
 
@@ -287,7 +484,7 @@ def validate_method(data: dict) -> dict:
         Updated configuration with validated fields.
     """
     profile = data['profile'].lower()
-    method = data['method'].lower()
+    method = canonical_method(data['method'])
     basis = data['basis'].lower().replace(' ', '')
     basis_segments = [segment for segment in basis.split(';') if segment]
     functional = data['functional'].lower().replace(' ', '')
@@ -295,7 +492,7 @@ def validate_method(data: dict) -> dict:
     if profile not in AVAILABLE_PROFILES:
         raise ValueError(f"Unsupported profile: {profile}")
 
-    if method not in AVAILABLE_METHOD:
+    if base_method(method) not in AVAILABLE_METHOD:
         raise ValueError(f"Unsupported method: {method}")
 
     if not basis_segments:
@@ -313,9 +510,11 @@ def validate_method(data: dict) -> dict:
     data['basis'] = basis
     data['functional'] = functional
 
-    # Check profile-method compatibility
+    # Check profile-method compatibility.  Every MRSF kernel spelling
+    # shares the mrsf_* profiles; base_method maps the variants back.
+    base = base_method(method)
     expected_method = PROFILE_METHOD_MAP.get(profile)
-    if expected_method and expected_method != method:
+    if expected_method and expected_method != base:
         raise ValueError(
             f"Profile '{profile}' requires method '{expected_method}', "
             f"but method '{method}' was specified."
@@ -323,7 +522,7 @@ def validate_method(data: dict) -> dict:
 
     # Check method capability for the profile's task
     task = _profile_to_task(profile)
-    if not AVAILABLE_METHOD[method].get(task, False):
+    if not AVAILABLE_METHOD[base].get(task, False):
         raise ValueError(
             f"Method '{method}' does not support task '{task}' "
             f"(required by profile '{profile}')."
@@ -331,17 +530,16 @@ def validate_method(data: dict) -> dict:
 
     # Functional requirements per method:
     # hf takes no functional; tddft/mrsf require an exchange-correlation functional.
-    if method == 'hf' and functional:
+    if base == 'hf' and functional:
         raise ValueError("hf method does not use a functional.")
 
-    if method in ('tddft', 'mrsf') and not functional:
+    if base in ('tddft', 'mrsf') and not functional:
         raise ValueError(f"Method '{method}' requires a functional.")
 
     nccv = bool(data.get('nccv'))
-    if nccv and method != 'mrsf':
+    if nccv and method not in ('mrsf', 'nc-cv-mrsf'):
         raise ValueError(
-            "nccv=true selects nc-cv-mrsf, which is an mrsf method; "
-            "got method='%s'." % method)
+            "nccv=true selects nc-cv-mrsf; got method='%s'." % method)
 
     scal_rel = int(data.get('scal_rel', 0) or 0)
     if scal_rel not in (0, 1, 2, 3):
@@ -373,7 +571,8 @@ def validate_method(data: dict) -> dict:
             "openqp: nac_type 'dcm' needs a previous step; use the prop/data "
             "all-in-one path or the dynamics profile that writes one, or "
             "nac_type 'nac' for a numerical NAC vector.")
-    if method != 'mrsf' and nac_type == 'nac' and profile.endswith(('_nac', '_nonadiabatic_dynamics')):
+    if (not is_mrsf_method(method) and nac_type == 'nac'
+            and profile.endswith(('_nac', '_nonadiabatic_dynamics'))):
         raise ValueError(
             f"OpenQP supports NAC vector calculations only for the "
             f"mrsf method, got method='{method}'."

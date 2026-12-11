@@ -196,6 +196,11 @@ DEFAULT = {
     'nac_dt': 20.67,
     'nac_dx': 0.0001,
     'nac_bp': True,
+    # Static-NAC algorithm: '' writes nothing (OpenQP's own 'auto'),
+    # 'auto' / 'analytical' / 'numerical' render [nac] type.  Auto picks
+    # the analytic route for a plain gas-phase singlet MRSF run and the
+    # numerical overlap path for NC/CV kernels and for NACME.
+    'nac_algorithm': '',
     # Spin-orbit settings.
     # 'dosoc' is the framework &md spelling forwarded into the skill
     # config; it is the request side of SOC and selects the two-manifold

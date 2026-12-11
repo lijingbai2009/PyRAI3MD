@@ -177,7 +177,7 @@ class TestParserStrictness(unittest.TestCase):
                               nac_type=config.calculation.nac_type)
         with tempfile.TemporaryDirectory() as tmp:
             self._write_log(tmp)
-            with open(os.path.join(tmp, 'energies'), 'w') as handle:
+            with open(os.path.join(tmp, 'openqp_calc.energies'), 'w') as handle:
                 # mrsf: line 0 is the internal triplet reference,
                 # the physical states follow.
                 handle.write('-76.5\n-76.4\n-76.3\n-76.2\n')
@@ -186,7 +186,7 @@ class TestParserStrictness(unittest.TestCase):
             # parser now refuses to answer for a requested state whose file is
             # absent rather than leaving its row at zero.
             for state in (1, 2, 3):
-                with open(os.path.join(tmp, 'grad_%d' % state), 'w') as handle:
+                with open(os.path.join(tmp, 'openqp_calc.grad_%d' % state), 'w') as handle:
                     for index in range(len(ATOMS)):
                         handle.write('    %.10f    %.10f    %.10f\n'
                                      % (0.1 * state, 0.0, 0.0))
@@ -205,7 +205,7 @@ class TestParserStrictness(unittest.TestCase):
                               nac_type=config.calculation.nac_type)
         with tempfile.TemporaryDirectory() as tmp:
             self._write_log(tmp)
-            with open(os.path.join(tmp, 'energies'), 'w') as handle:
+            with open(os.path.join(tmp, 'openqp_calc.energies'), 'w') as handle:
                 handle.write('-76.5\n-76.4\n')
             with self.assertRaises(RuntimeError) as ctx:
                 parse_output(config, tmp, wf)
@@ -217,10 +217,10 @@ class TestParserStrictness(unittest.TestCase):
                               nac_type=config.calculation.nac_type)
         with tempfile.TemporaryDirectory() as tmp:
             self._write_log(tmp)
-            with open(os.path.join(tmp, 'energies'), 'w') as handle:
+            with open(os.path.join(tmp, 'openqp_calc.energies'), 'w') as handle:
                 handle.write('-76.5\n-76.4\n-76.3\n-76.2\n')
             for state in (1, 2):
-                with open(os.path.join(tmp, 'grad_%d' % state), 'w') as handle:
+                with open(os.path.join(tmp, 'openqp_calc.grad_%d' % state), 'w') as handle:
                     for index in range(len(ATOMS)):
                         handle.write('    0.1    0.0    0.0\n')
             # grad_3 is absent: state 2 is one of the pair this run follows.
