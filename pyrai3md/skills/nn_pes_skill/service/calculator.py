@@ -33,8 +33,8 @@ import os
 
 import numpy as np
 
-from ..schema.method import (PROFILE_ENSEMBLES, ROLE_ENERGY, ROLE_NAC,
-                             ROLE_SOC)
+from ..schema.method import (ROLE_ENERGY, ROLE_NAC, ROLE_SOC,
+                             profile_ensembles)
 from ..schema.reference import BOHR_TO_ANGSTROM
 
 # Output unit of the served gradient and couplings, stated in the
@@ -195,7 +195,7 @@ def open_container(config, NeuralNetPes):
             "jobtype 'train' first, or point modeldir at a folder that "
             "holds hyper_v*.json, weights_v*.weights.h5 and scaler_v*.json.")
 
-    ensembles = PROFILE_ENSEMBLES[calculation.profile]
+    ensembles = profile_ensembles(calculation.profile)
     names = [name for name, _kind in ensembles]
     container = NeuralNetPes(folder, mult_nn=calculation.mult_nn)
     container.load(names)
@@ -405,7 +405,7 @@ def evaluate(config, coordinates, container=None):
 
     results = {}
     uncertainty = {}
-    for name, model_type in PROFILE_ENSEMBLES[profile]:
+    for name, model_type in profile_ensembles(profile):
         mean = means[name]
         spread = spreads[name]
         outputs = member_map.get(name) if member_map else None

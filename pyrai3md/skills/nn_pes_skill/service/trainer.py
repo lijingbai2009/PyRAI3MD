@@ -41,8 +41,8 @@ import time
 import numpy as np
 
 from ..schema.hyper import build_member_hyper
-from ..schema.method import (PROFILE_ENSEMBLES, ROLE_ENERGY, ROLE_NAC,
-                             ROLE_SECTIONS, ROLE_SOC)
+from ..schema.method import (ROLE_ENERGY, ROLE_NAC, ROLE_SECTIONS,
+                             ROLE_SOC, profile_ensembles)
 from ..schema.reference import LABEL_SOC_UNIT
 from . import trainer_data as data_io
 from .nn_pes.utils.phase import reduced_phase_map
@@ -72,7 +72,7 @@ def targets_for(config):
     list of tuple
         (model folder, model type) pairs.
     """
-    return list(PROFILE_ENSEMBLES[config.calculation.profile])
+    return list(profile_ensembles(config.calculation.profile))
 
 
 

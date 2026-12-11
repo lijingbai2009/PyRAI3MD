@@ -68,6 +68,66 @@ class TestSkillSectionDefaults(unittest.TestCase):
         eg = state.theory[0]['config']['skill_config']['eg']
         self.assertEqual(eg['learning_rate'], 0.02)
 
+    def _free_state(self, method, profile, jobtype, role_sections,
+                    geometry=False, coupling=None):
+        nn = {'method': method, 'profile': profile, 'modeldir': './model'}
+        if jobtype == 'train':
+            nn['train_data'] = './data.json'
+        nn.update(role_sections)
+        molecule = {'charges': 0, 'multiplicity': 1,
+                    'ci': [1], 'spin': [0]}
+        if coupling is not None:
+            molecule = {'charges': 0, 'multiplicity': 1,
+                        'ci': [2, 1], 'spin': [0, 1],
+                        'coupling': coupling}
+        payload = {
+            'control': {'title': 'nn_combo', 'jobtype': jobtype,
+                        'theory': ['nn'], 'silent': 1},
+            'molecule': molecule,
+            'nn': nn,
+        }
+        if geometry:
+            payload['atoms'] = ['H', 'H']
+            payload['coordinates'] = [[0.0, 0.0, 0.0],
+                                      [0.0, 0.0, 0.74]]
+        path = os.path.join(self.work, 'combo.yaml')
+        with open(path, 'w') as handle:
+            yaml.safe_dump(payload, handle)
+        raw = parse_input(path)
+        config_ = validate(normalize(build_config(raw)))
+        return build_state(config_, raw_config=raw)
+
+    def test_role_set_profile_trains_energy_and_soc_only(self):
+        state = self._free_state(
+            'mlp_eg', 'eg-soc_train', 'train',
+            {'eg': {'epo': '2'}, 'soc': {'epo': '2'}})
+        skill = state.theory[0]['config']['skill_config']
+        self.assertEqual(skill['profile'], 'eg-soc_train')
+        self.assertEqual(skill['eg']['learning_rate'], 1e-3)
+        self.assertEqual(skill['soc']['learning_rate'], 1e-3)
+        self.assertFalse(skill.get('nac'))
+
+    def test_role_set_profile_trains_couplings_and_soc(self):
+        state = self._free_state(
+            'mlp_nac2', 'nac2-soc_train', 'train',
+            {'nac': {'epo': '2'}, 'soc': {'epo': '2'}})
+        skill = state.theory[0]['config']['skill_config']
+        self.assertEqual(skill['profile'], 'nac2-soc_train')
+        self.assertTrue(skill['nac'])
+        self.assertTrue(skill['soc'])
+        self.assertFalse(skill.get('eg'))
+
+    def test_role_set_profile_serves_energy_and_soc(self):
+        state = self._free_state(
+            'mlp_eg', 'eg-soc', 'energy gradient soc',
+            {'eg': {'epo': '2'}, 'soc': {'epo': '2'}},
+            geometry=True, coupling=[[0, 2]])
+        skill = state.theory[0]['config']['skill_config']
+        self.assertEqual(skill['profile'], 'eg-soc')
+        self.assertTrue(skill['eg'])
+        self.assertTrue(skill['soc'])
+        self.assertFalse(skill.get('nac'))
+
     def test_run_log_prints_learning_rate_and_regularization(self):
         state = self._state({'use_reg_weight': 'l1'})
         logger = RunLogger(state, log_dir=self.work)

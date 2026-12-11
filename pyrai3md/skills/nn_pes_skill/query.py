@@ -156,11 +156,16 @@ def scan_requirements(skill_config):
         When no trainable profile matches (or several do and none was
         pinned), or when the declared train_mode cannot describe a scan.
     """
+    from .schema.method import profile_info
+
     config = dict(skill_config or {})
     targets = get_search_targets()
     pinned = str(config.get('profile') or '')
     method = str(config.get('method') or '')
-    if pinned in targets:
+    pinned_info = profile_info(pinned) if pinned else None
+    if pinned_info is not None and pinned_info['training']:
+        profile = pinned
+    elif pinned in targets:
         profile = pinned
     else:
         candidates = sorted(name for name, entry in targets.items()
@@ -233,6 +238,36 @@ def get_search_targets():
             'channels': [role_channels[folder] for folder, _kind in ensembles],
         }
     return targets
+
+
+def get_profile_target(profile):
+    """Sections and channels one profile trains, declared or role-set.
+
+    The grid planner reads the manifest table for declared profiles; a
+    profile spelled as a role set has no manifest entry, so this answers
+    the same three facts for any profile the skill understands.
+    """
+    from .schema.method import (ROLE_ENERGY, ROLE_NAC, ROLE_SECTIONS,
+                                ROLE_SOC, profile_info)
+    energy_channels = {'mlp_eg': ['energy', 'gradient'],
+                       'mlp_e': ['energy'], 'mlp_g2': ['gradient']}
+    info = profile_info(profile)
+    if info is None:
+        return None
+    channels = []
+    for folder, model in info['ensembles']:
+        if folder == ROLE_ENERGY:
+            channels.extend(energy_channels.get(model, ['energy']))
+        elif folder == ROLE_NAC:
+            channels.append('nac')
+        else:
+            channels.append(ROLE_SOC)
+    return {
+        'method': info['method'],
+        'sections': [ROLE_SECTIONS[folder]
+                     for folder, _model in info['ensembles']],
+        'channels': channels,
+    }
 
 
 def check_searchable(keyword, value):
@@ -553,14 +588,15 @@ def fill_section_defaults(config):
     """
     from .schema.hyper import (ACTIVATION_ALPHA_DEFAULT,
                                ACTIVATION_DEFAULT, HYPER_KEYWORDS)
-    from .schema.method import PROFILE_ENSEMBLES, ROLE_SECTIONS
+    from .schema.method import ROLE_SECTIONS, profile_info
     from .service.nn_pes.nn_pes_src.hypers.defaults import (
         default_hyperparameters)
 
     merged = dict(config or {})
-    ensembles = PROFILE_ENSEMBLES.get(str(merged.get('profile') or ''))
-    if not ensembles:
+    info = profile_info(str(merged.get('profile') or ''))
+    if info is None:
         return merged
+    ensembles = info['ensembles']
 
     train_mode = str(merged.get('train_mode') or 'training').strip().lower()
     if train_mode not in ('training', 'retraining'):

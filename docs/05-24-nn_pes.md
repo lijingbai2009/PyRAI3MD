@@ -38,7 +38,17 @@ The skill exposes the following profiles. A profile fixes the method and the set
 | eg_nac2_soc | soc | eg_nac2 |
 | eg_nac2_soc_train | soc | eg_nac2 |
 
-**Composite training** - `method` names a model family, not a set of roles, so a training request that fits several roles pins the profile. `method: eg_nac` with `profile: eg_nac_soc_train` fits the energy, coupling and spin-orbit ensembles in one run; `eg_nac2_soc_train` is the same with the propagation coupling family, and both need the `eg`, `nac` and `soc` blocks. There is no energy-and-spin-orbit-only profile: a surface without couplings needs two separate trainings, because a `jobtype: train` request resolves `eg_nac` to `eg_nac_train` and never adds the spin-orbit role by itself.
+**Role-set profiles** - Any non-empty combination of the three roles can be written with role tokens joined by `-`, optionally followed by `_train`. The energy token selects the energy family (`e` = mlp_e, `eg` = mlp_eg, `g2` = mlp_g2), the coupling token selects `nac` (mlp_nac) or `nac2` (mlp_nac2), and `soc` is always fitted by mlp_e:
+
+| Profile | Roles trained or loaded | Method |
+| :--- | :--- | :--- |
+| `eg-soc_train` | energy (mlp_eg) + spin-orbit | mlp_eg |
+| `e-soc_train` | energy (mlp_e) + spin-orbit | mlp_e |
+| `nac2-soc_train` | couplings (mlp_nac2) + spin-orbit | mlp_nac2 |
+| `eg-nac2-soc_train` | all three roles | mlp_eg |
+| `soc` | spin-orbit only | mlp_e |
+
+The `method` keyword still names the primary model family, and the underscore profiles above remain available and are preferred when one already spells the same role set. For serving, the framework assembles the same role set from the jobtype tokens: `energy gradient soc` resolves to `eg-soc`, and `energy gradient nac soc` to `eg-nac-soc`. Composition through jobtype tokens uses mlp_nac for the coupling role; write a `nac2` role-set profile in the input when the couplings were trained with mlp_nac2.
 
 The keywords, default values, and short descriptions are listed below.
 

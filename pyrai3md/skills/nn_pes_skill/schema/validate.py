@@ -27,8 +27,8 @@ import os
 from .config import SkillConfig, Calculation, Environment
 from .hyper import (HYPER_KEYWORDS, broadcast, check_value, member_groups,
                     member_list, parse_value)
-from .method import (PROFILE_ENSEMBLES, PROFILE_METHOD_MAP, METHODS,
-                     ROLE_SECTIONS)
+from .method import (METHODS, ROLE_SECTIONS, profile_ensembles,
+                     profile_info)
 
 
 def check_hyper_section(data, section):
@@ -102,12 +102,13 @@ def validate_method(data: dict) -> dict:
     profile = data['profile'].lower()
     method = data['method'].lower()
 
-    if profile not in PROFILE_METHOD_MAP:
+    info = profile_info(profile)
+    if info is None:
         raise ValueError(
-            f"Unsupported profile: {profile}; "
-            f"available: {sorted(PROFILE_METHOD_MAP)}")
+            f"Unsupported profile: {profile}; name a declared profile or "
+            "a role set such as eg-soc_train")
 
-    expected_method = PROFILE_METHOD_MAP[profile]
+    expected_method = info['method']
     if method != expected_method:
         raise ValueError(
             f"Profile '{profile}' requires method '{expected_method}', "
@@ -170,7 +171,7 @@ def validate_method(data: dict) -> dict:
                 "writes one folder per ensemble inside it")
         # Read the role sections the way the trainer will, so a value the
         # container would reject is reported before any folder is made.
-        for folder, _model_type in PROFILE_ENSEMBLES[profile]:
+        for folder, _model_type in profile_ensembles(profile):
             check_hyper_section(data, ROLE_SECTIONS[folder])
 
         # A device index per member; -1 asks for no device at all.

@@ -294,14 +294,22 @@ def build_context(state, surface, search_section):
     title = str(getattr(getattr(getattr(state, 'pmd', None), 'control',
                                  None), 'title', '') or '')
     root = search_section.get('grid_root') or './grid-search'
+    # A pinned role-set profile need not appear in the manifest table;
+    # ask the skill for the same three facts before falling back to it.
+    target = None
+    describe = getattr(surface['query'], 'get_profile_target', None)
+    if callable(describe):
+        target = describe(profile)
+    if target is None:
+        target = surface['targets'][profile]
     return {
         'query_module': surface['query_module'],
         'label': surface['label'],
         'searchable': surface['searchable'],
         'targets': surface['targets'],
         'profile': profile,
-        'sections': surface['targets'][profile]['sections'],
-        'channels': surface['targets'][profile]['channels'],
+        'sections': target['sections'],
+        'channels': target['channels'],
         'model_root': os.path.abspath(os.path.expanduser(root)),
         'title': title or 'NN',
         'train_data': os.path.abspath(train_data),

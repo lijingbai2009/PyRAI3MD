@@ -40,8 +40,8 @@ import json
 
 import numpy as np
 
-from ..schema.method import (CHANNEL_COUNT_MODELS, PROFILE_ENSEMBLES,
-                             ROLE_SOC)
+from ..schema.method import (CHANNEL_COUNT_MODELS, ROLE_SOC,
+                             profile_ensembles)
 from ..schema.reference import (BOHR_TO_ANGSTROM, LABEL_ENERGY_UNIT,
                                 LABEL_GRADIENT_UNIT, LABEL_SOC_UNIT)
 
@@ -475,7 +475,7 @@ def check_channels(config, dataset):
     """
     calculation = config.calculation
     source = dataset.get('source') or calculation.train_data or '<inline>'
-    for folder, model_type in PROFILE_ENSEMBLES[calculation.profile]:
+    for folder, model_type in profile_ensembles(calculation.profile):
         declared = int(_declared_channels(config, folder))
         if folder == ROLE_SOC:
             if dataset['nsoc'] != declared:

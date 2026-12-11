@@ -165,6 +165,8 @@ _JOBERTYPE_SUFFIX_MAP = {
     # channels at once, and the composite profile is the one that loads all
     # three ensembles.
     'energy soc':                '_soc',
+    'gradient soc':              '_soc',
+    'energy gradient soc':       '_soc',
     'nac soc':                   '_soc',
     'energy nac soc':            '_soc',
     'gradient nac soc':          '_soc',
@@ -216,6 +218,144 @@ _METHOD_SUFFIXES = {
 # never searches a surface, so these are refused by name rather than
 # resolved to a single point.
 _UNSERVED_ITERATION_JOBTYPES = frozenset({'optimize', 'surface_hopping'})
+
+# ---- Arbitrary role sets -------------------------------------------------
+#
+# The declared profiles above spell a handful of role sets. A run may ask
+# for any non-empty subset of the three roles instead, written as role
+# tokens joined by '-' with an optional '_train' step:
+#
+#     eg-soc_train        energy (mlp_eg) + spin-orbit
+#     eg-nac2-soc         energy (mlp_eg) + mlp_nac2 couplings + soc
+#     nac-soc_train       mlp_nac couplings + spin-orbit
+#     soc                 spin-orbit only (method mlp_e)
+#
+# The energy token selects the energy family (e = mlp_e, eg = mlp_eg,
+# g2 = mlp_g2), the coupling token selects mlp_nac or mlp_nac2, and the
+# spin-orbit role is always fitted by mlp_e. Underscore names stay the
+# historical spelling and are preferred when one exists.
+_CANONICAL_ENERGY = {'e': 'mlp_e', 'eg': 'mlp_eg', 'g2': 'mlp_g2'}
+_CANONICAL_NAC = {'nac': 'mlp_nac', 'nac2': 'mlp_nac2'}
+_ENERGY_TOKENS = {model: token for token, model in _CANONICAL_ENERGY.items()}
+_NAC_TOKENS = {model: token for token, model in _CANONICAL_NAC.items()}
+
+
+def parse_role_profile(profile):
+    """Parse a '-' role-set profile into its ensembles and method.
+
+    Returns None when the spelling is not a role set, so legacy names and
+    unknown values fall through to the declared profile table.
+    """
+    text = str(profile or '').strip().lower()
+    if not text:
+        return None
+    training = text.endswith('_train')
+    body = text[:-len('_train')] if training else text
+    parts = body.split('-')
+    if len(parts) < 1 or any(not part for part in parts):
+        return None
+
+    energy = nac = None
+    soc = False
+    for token in parts:
+        if token in _CANONICAL_ENERGY:
+            if energy is not None:
+                return None
+            energy = _CANONICAL_ENERGY[token]
+        elif token in _CANONICAL_NAC:
+            if nac is not None:
+                return None
+            nac = _CANONICAL_NAC[token]
+        elif token == ROLE_SOC:
+            if soc:
+                return None
+            soc = True
+        else:
+            return None
+    if energy is None and nac is None and not soc:
+        return None
+
+    ensembles = []
+    if energy is not None:
+        ensembles.append((ROLE_ENERGY, energy))
+    if nac is not None:
+        ensembles.append((ROLE_NAC, nac))
+    if soc:
+        ensembles.append((ROLE_SOC, 'mlp_e'))
+    return {
+        'ensembles': tuple(ensembles),
+        'method': energy or nac or 'mlp_e',
+        'training': training,
+        'roles': {'energy': energy is not None, 'nac': nac is not None,
+                  'soc': soc},
+        'legacy': False,
+    }
+
+
+def profile_info(profile):
+    """Description of one profile, declared or assembled from role tokens."""
+    text = str(profile or '').strip().lower()
+    if text in PROFILE_ENSEMBLES:
+        return {
+            'ensembles': PROFILE_ENSEMBLES[text],
+            'method': PROFILE_METHOD_MAP.get(text),
+            'training': text.endswith('_train'),
+            'roles': None,
+            'legacy': True,
+        }
+    return parse_role_profile(text)
+
+
+def profile_ensembles(profile):
+    """The (role folder, model type) pairs a profile loads or trains."""
+    info = profile_info(profile)
+    if info is None:
+        raise ValueError(
+            "unsupported profile %r; available: %s"
+            % (profile, sorted(PROFILE_ENSEMBLES)))
+    return info['ensembles']
+
+
+def profile_method(profile):
+    """The method a profile expects in the input."""
+    info = profile_info(profile)
+    return None if info is None else info['method']
+
+
+def is_supported_profile(profile):
+    """Whether a profile is declared or spelled as a role set."""
+    return profile_info(profile) is not None
+
+
+def compose_role_profile(method, energy, nac, soc, training=False):
+    """Assemble a '-' profile for a requested role set.
+
+    `method` selects the energy family when the energy role is present;
+    otherwise it must be a coupling family. `nac` may be True to ask for
+    the default coupling family, or a model name to select one.
+    """
+    tokens = []
+    if energy:
+        token = _ENERGY_TOKENS.get(method)
+        if token is None:
+            raise ValueError(
+                "an energy role needs an energy method (mlp_e, mlp_eg, "
+                "mlp_g2), got %r" % method)
+        tokens.append(token)
+    if nac:
+        token = _NAC_TOKENS.get(method)
+        if token is None:
+            token = _NAC_TOKENS.get(nac if isinstance(nac, str) else '') \
+                or 'nac'
+        tokens.append(token)
+    if soc:
+        tokens.append(ROLE_SOC)
+    if not tokens:
+        raise ValueError("a profile needs at least one role")
+    name = '-'.join(tokens)
+    if training:
+        name += '_train'
+    return name
 
 
 def resolve_profile(method, jobtype, driver='main'):
@@ -279,11 +419,20 @@ def resolve_profile(method, jobtype, driver='main'):
             "(jobtype 'energy' or 'energy gradient')"
         )
 
+    text_tokens = set(jobtype.split())
     if jobtype in _PREDICTION_TOKENS:
-        suffix = _METHOD_SERVING_SUFFIX[method]
-    elif 'md' in jobtype.split():
+        return _declared_profile(
+            method, _METHOD_SERVING_SUFFIX[method], jobtype)
+
+    md = 'md' in text_tokens
+    roles = {
+        'energy': bool(text_tokens & {'energy', 'gradient'}) or md,
+        'nac': 'nac' in text_tokens or md,
+        'soc': 'soc' in text_tokens,
+    }
+    if md:
         # Only a dynamics request makes the driver a question: driver='skill'
-        # means the backend propagates the nuclei, which a neural network
+        # means the backend propagates the nuclei, and a neural network
         # potential never does. A training or property request carries no
         # propagation at all, so any driver value is answered there.
         if driver != 'main':
@@ -291,29 +440,86 @@ def resolve_profile(method, jobtype, driver='main'):
                 "Cannot resolve profile: a dynamics run under "
                 f"driver='{driver}' would ask this skill to propagate the "
                 "nuclei; it serves per-step properties only")
-        suffix = '_nac'
+        if method in ('eg_nac', 'eg_nac2'):
+            return _declared_profile(
+                method, '_soc' if roles['soc'] else '_nac', jobtype)
+        suffix = None
     else:
-        if ' ' in jobtype:
-            jobtype = ' '.join(sorted(set(jobtype.split())))
-        suffix = _JOBERTYPE_SUFFIX_MAP.get(jobtype)
+        normalized = ' '.join(sorted(text_tokens))
+        suffix = _JOBERTYPE_SUFFIX_MAP.get(normalized)
+        if suffix is None:
+            raise ValueError(
+                f"Cannot resolve profile: jobtype '{jobtype}' does not map "
+                f"to a known profile suffix. Available: "
+                f"{sorted(_JOBERTYPE_SUFFIX_MAP) + list(_PREDICTION_TOKENS) + ['md']}"
+            )
+        legacy = f'{method}{suffix}'
+        if legacy in PROFILE_METHOD_MAP:
+            declared = profile_info(legacy)
+            folders = {folder for folder, _model in declared['ensembles']}
+            declared_roles = {
+                'energy': ROLE_ENERGY in folders,
+                'nac': ROLE_NAC in folders,
+                'soc': ROLE_SOC in folders,
+            }
+            if declared_roles == roles or method in ('eg_nac', 'eg_nac2'):
+                return legacy
+
+    # A method that names a family can answer an assembled role set; a
+    # composite method keeps its declared profiles only.
+    if method in _METHOD_SUFFIXES:
+        if roles['energy'] and method in _NAC_TOKENS:
+            # The method names only a coupling family and cannot add an
+            # energy role; keep the declared coupling profile as before.
+            return _declared_profile(
+                method, '_nac' if md else suffix, jobtype)
+        profile = _compose_serving_profile(method, roles, text_tokens)
+        if profile is not None and is_supported_profile(profile):
+            return profile
 
     if suffix is None:
         raise ValueError(
-            f"Cannot resolve profile: jobtype '{jobtype}' does not map "
-            f"to a known profile suffix. "
-            f"Available: {sorted(_JOBERTYPE_SUFFIX_MAP) + list(_PREDICTION_TOKENS) + ['md']}"
-        )
+            f"Cannot resolve profile: method '{method}' has no profile "
+            f"for jobtype '{jobtype}'")
+    return _declared_profile(method, suffix, jobtype)
 
+
+def _declared_profile(method, suffix, jobtype):
+    """Return one declared profile, or raise the method's availability."""
     if suffix not in _METHOD_SUFFIXES[method]:
         raise ValueError(
             f"Cannot resolve profile: method '{method}' has no "
             f"'{suffix}' profile; available for this method: "
             f"{sorted(_METHOD_SUFFIXES[method])}"
         )
-
     profile = f'{method}{suffix}'
     if profile not in PROFILE_METHOD_MAP:
         raise ValueError(
             f"Resolved profile '{profile}' (method={method}, "
             f"jobtype={jobtype}) is not declared in the manifest")
     return profile
+
+
+def _compose_serving_profile(method, roles, tokens):
+    """Assemble a '-' profile when the declared table has no exact entry."""
+    if roles['energy'] and method == 'mlp_e' and 'gradient' in tokens:
+        raise ValueError(
+            "Cannot resolve profile: method 'mlp_e' has no gradient head; "
+            "use mlp_eg for an energy-plus-gradient surface")
+    if roles['energy'] and method == 'mlp_g2' and 'energy' in tokens:
+        raise ValueError(
+            "Cannot resolve profile: method 'mlp_g2' serves gradients "
+            "directly and has no energy head; use mlp_eg")
+    if not roles['energy'] and roles['soc'] and not roles['nac'] \
+            and method != 'mlp_e':
+        return None
+    if not (roles['energy'] or roles['nac'] or roles['soc']):
+        return None
+    if not roles['energy'] and roles['nac'] and method not in _NAC_TOKENS:
+        return None
+    try:
+        return compose_role_profile(
+            method, roles['energy'], True if roles['nac'] else None,
+            roles['soc'])
+    except ValueError:
+        return None
