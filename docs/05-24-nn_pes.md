@@ -38,6 +38,8 @@ The skill exposes the following profiles. A profile fixes the method and the set
 | eg_nac2_soc | soc | eg_nac2 |
 | eg_nac2_soc_train | soc | eg_nac2 |
 
+**Composite training** - `method` names a model family, not a set of roles, so a training request that fits several roles pins the profile. `method: eg_nac` with `profile: eg_nac_soc_train` fits the energy, coupling and spin-orbit ensembles in one run; `eg_nac2_soc_train` is the same with the propagation coupling family, and both need the `eg`, `nac` and `soc` blocks. There is no energy-and-spin-orbit-only profile: a surface without couplings needs two separate trainings, because a `jobtype: train` request resolves `eg_nac` to `eg_nac_train` and never adds the spin-orbit role by itself.
+
 The keywords, default values, and short descriptions are listed below.
 
 **&NN_PES**
@@ -178,6 +180,37 @@ Full descriptions for all available keywords are summarized below.
 **lattice_vector** - Framework keyword; the skill receives it from &MOLECULE and &MD. See [Section 5.2](05-02-system-molecule.html).
 
 **kpoint** - Framework keyword; the skill receives it from &MOLECULE and &MD. See [Section 5.2](05-02-system-molecule.html).
+
+## Role hyperparameters
+
+The three role blocks `eg`, `nac` and `soc` share one vocabulary: the container's keyword names, with one value per ensemble member using `;` in the classic input and the outer list in YAML. A keyword written once is mirrored into the container's retraining section as well, because `train_mode` decides which of the two the fit reads.
+
+The defaults below are the `mlp_eg` family used by the shipped training example; `mlp_e`, `mlp_g2`, `mlp_nac` and `mlp_nac2` carry their own dictionaries with the same vocabulary.
+
+| Group | Keyword | Default | Meaning |
+| :--- | :--- | :--- | :--- |
+| Network | `nn_size` | 100 | Width of every hidden layer |
+| | `depth` | 3 | Number of hidden layers |
+| | `activ` | leaky_softplus | Activation name; `activ_alpha` sets its alpha (0.03) |
+| Training | `learning_rate` | 1e-3 | Optimizer learning rate; the callbacks below may change it during the fit |
+| | `epo` | 3000 (training) / 1000 (retraining) | Total epochs |
+| | `batch_size` | 64 | Samples per gradient step |
+| | `epostep` | 10 | Epochs between validation reports, also the callback step |
+| | `val_split` | 0.1 | Fraction held out for validation |
+| | `loss_weights` | `[1, 10]` | Weight of each channel in the loss |
+| | `normalization_mode` | 1 | 0 disables the normalization |
+| | `initialize_weights` | true (training) / false (retraining) | Whether the weights are reset before the fit |
+| Regularization | `use_dropout` | false | Dropout switch; `dropout` sets the rate (0.005) |
+| | `use_reg_activ`, `use_reg_weight`, `use_reg_bias` | none | Regularizer selector: none, l1, l2 or l1_l2 |
+| | `reg_l1`, `reg_l2` | 1e-5 | Strength of the selected regularizer; reported when a switch is on |
+| Callbacks | `use_step_callback` | false | Stepwise learning-rate reduction; `learning_rate_step` gives the rates (1e-3, 1e-4, 1e-5, 1e-6) |
+| | `use_linear_callback` | false | Linear decay between `learning_rate_start` (1e-3) and `learning_rate_stop` (1e-6) |
+| | `use_early_callback` | false | Early stop on `patience` (600), `max_time` (600) or `delta_loss` (1e-5), with `factor_lr` (0.1) |
+| | `use_exp_callback` | false | Exponential decay from `learning_rate_start` with `factor_lr` (0.1) |
+| Scaling | `scale_x_mean`, `scale_x_std`, `scale_y_mean`, `scale_y_std` | true | Feature and target scaling switches |
+| Serving | `batch_size_predict` | 265 | Batch of the compiled forward pass, written with the trained folder |
+
+Values written in the input override these defaults. The run log's `&skills` block prints each role section completed with the effective defaults, so the learning rate, regularization switches and callback settings a fit will use are readable before the fit starts. A schedule default that differs between the training and retraining sections (for example `epo` and `initialize_weights`) is not expanded into the section, because one written value would replace the other mode's default in a resumed folder; writing the keyword makes it explicit in both.
 
 TensorFlow is an optional dependency of the package. Install it as pyrai3md[nn] or tensorflow&gt;=2.20 on Python 3.11 or newer; without it the skill is still listed by discovery and any use fails with "tensorflow is not installed" instead of looking absent. The backend is molecular: supports_pbc is false and any non-zero periodicity is refused, because the geometric features and the index weights were built and measured for molecules only.
 

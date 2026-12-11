@@ -1542,4 +1542,12 @@ def _build_skill_flat_and_submodels(dir_name, merged, driver='main'):
                 dir_name, method, merged.get('jobtype', 'energy'),
                 driver, error, merged.get('profile', ''))
 
+    # Step 3: Optional skill hook. A skill whose effective settings live
+    # in nested sections (nn_pes role hyperparameters) completes them
+    # here, so the run log and the backend see the same values.
+    if skill_query is not None:
+        fill_sections = getattr(skill_query, 'fill_section_defaults', None)
+        if callable(fill_sections):
+            merged = fill_sections(merged)
+
     return merged

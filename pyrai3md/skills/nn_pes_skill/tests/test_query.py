@@ -180,5 +180,52 @@ class TestResolveProfile(unittest.TestCase):
             query.resolve_profile('mlp_eg', 'hessian')
 
 
+class TestSectionDefaults(unittest.TestCase):
+    """The role sections the framework logs are completed with defaults."""
+
+    def test_defaults_are_filled_and_written_values_win(self):
+        filled = query.fill_section_defaults({
+            'profile': 'mlp_eg_train', 'train_mode': 'training',
+            'eg': {'epo': '10', 'learning_rate': 0.02}})
+        eg = filled['eg']
+        self.assertEqual(eg['epo'], '10')
+        self.assertEqual(eg['learning_rate'], 0.02)
+        self.assertEqual(eg['use_reg_weight'], 'none')
+        self.assertEqual(eg['activ'], 'leaky_softplus')
+        # No regularizer switch is on, so the strengths describe nothing.
+        self.assertNotIn('reg_l1', eg)
+
+    def test_enabled_regularization_reports_its_strengths(self):
+        eg = query.fill_section_defaults({
+            'profile': 'mlp_eg_train',
+            'eg': {'use_reg_weight': 'l1'}})['eg']
+        self.assertEqual(eg['use_reg_weight'], 'l1')
+        self.assertEqual(eg['reg_l1'], 1e-5)
+        self.assertEqual(eg['reg_l2'], 1e-5)
+
+    def test_filling_does_not_change_the_effective_hyperparameters(self):
+        from pyrai3md.skills.nn_pes_skill.schema.hyper import (
+            build_member_hyper)
+        from pyrai3md.skills.nn_pes_skill.service.nn_pes.nn_pes_src.hypers.defaults import (
+            default_hyperparameters)
+        base = default_hyperparameters('mlp_eg')
+        written = {'epo': '10', 'nn_size': '24;48'}
+        for mode in ('training', 'retraining'):
+            filled = query.fill_section_defaults({
+                'profile': 'mlp_eg_train', 'train_mode': mode,
+                'eg': dict(written)})['eg']
+            self.assertEqual(
+                build_member_hyper('eg', base, 2, written),
+                build_member_hyper('eg', base, 2, filled))
+
+    def test_every_profile_projects_its_roles(self):
+        for profile, ensembles in PROFILE_ENSEMBLES.items():
+            filled = query.fill_section_defaults({'profile': profile})
+            for folder, _model_type in ensembles:
+                section = {'energy_grad': 'eg', 'nac': 'nac',
+                           'soc': 'soc'}[folder]
+                self.assertIsInstance(filled.get(section), dict)
+
+
 if __name__ == '__main__':
     unittest.main()

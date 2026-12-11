@@ -1,8 +1,6 @@
 """
 Model selection
 """
-import copy
-
 import numpy as np
 
 from ..models.mlp_e import EnergyModel
@@ -11,10 +9,7 @@ from ..models.mlp_nac import NACModel
 from ..models.mlp_nac2 import NACModel2
 from ..models.mlp_g2 import GradientModel2
 
-from ..nn_pes_src.hypers.hyper_mlp_e import DEFAULT_HYPER_PARAM_ENERGY
-from ..nn_pes_src.hypers.hyper_mlp_eg import DEFAULT_HYPER_PARAM_ENERGY_GRADS
-from ..nn_pes_src.hypers.hyper_mlp_g2 import DEFAULT_HYPER_PARAM_GRADS2
-from ..nn_pes_src.hypers.hyper_mlp_nac import DEFAULT_HYPER_PARAM_NAC
+from ..nn_pes_src.hypers.defaults import default_hyperparameters
 
 from ..scaler.energy import EnergyGradientStandardScaler, EnergyStandardScaler, GradientStandardScaler
 from ..scaler.nac import NACStandardScaler
@@ -31,12 +26,7 @@ def get_default_hyperparameters_by_modeltype(model_type):
         dict: Default hyper parameters for model.
 
     """
-    model_dict = {'mlp_eg': copy.deepcopy(DEFAULT_HYPER_PARAM_ENERGY_GRADS),
-                  'mlp_e': copy.deepcopy(DEFAULT_HYPER_PARAM_ENERGY),
-                  'mlp_g2': copy.deepcopy(DEFAULT_HYPER_PARAM_GRADS2),
-                  'mlp_nac': copy.deepcopy(DEFAULT_HYPER_PARAM_NAC),
-                  'mlp_nac2': copy.deepcopy(DEFAULT_HYPER_PARAM_NAC)}
-    return model_dict[model_type]
+    return default_hyperparameters(model_type)
 
 
 def get_default_scaler(model_type):

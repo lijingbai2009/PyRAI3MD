@@ -529,3 +529,140 @@ def resolve_profile(method, jobtype, driver='main'):
     """
     from .schema.method import resolve_profile as _resolve
     return _resolve(method, jobtype, driver=driver)
+
+
+def fill_section_defaults(config):
+    """Complete each role section with the effective container defaults.
+
+    The framework calls this after the profile is resolved so the run
+    log prints the hyperparameters a fit will actually use: the role
+    sections otherwise carry only what the input wrote, while the
+    learning rate, regularization and callback defaults live in the
+    container's per-model dictionaries. Values the input wrote always
+    win, and the returned mapping is a new dict.
+
+    Parameters
+    ----------
+    config : dict
+        Merged skill configuration (flat keywords plus role sections).
+
+    Returns
+    -------
+    dict
+        A copy with the profile's role sections completed.
+    """
+    from .schema.hyper import (ACTIVATION_ALPHA_DEFAULT,
+                               ACTIVATION_DEFAULT, HYPER_KEYWORDS)
+    from .schema.method import PROFILE_ENSEMBLES, ROLE_SECTIONS
+    from .service.nn_pes.nn_pes_src.hypers.defaults import (
+        default_hyperparameters)
+
+    merged = dict(config or {})
+    ensembles = PROFILE_ENSEMBLES.get(str(merged.get('profile') or ''))
+    if not ensembles:
+        return merged
+
+    train_mode = str(merged.get('train_mode') or 'training').strip().lower()
+    if train_mode not in ('training', 'retraining'):
+        train_mode = 'training'
+
+    for folder, model_type in ensembles:
+        name = ROLE_SECTIONS.get(folder)
+        if not name:
+            continue
+        defaults, reg_config = _section_defaults(
+            default_hyperparameters(model_type), train_mode,
+            HYPER_KEYWORDS, ACTIVATION_DEFAULT, ACTIVATION_ALPHA_DEFAULT)
+        written = merged.get(name)
+        if isinstance(written, dict):
+            defaults.update(written)
+        # The strength keywords are shared by the three regularizer
+        # switches; they describe something only when a switch is on.
+        if any(str(defaults.get(keyword, 'none')).lower() != 'none'
+               for keyword in ('use_reg_activ', 'use_reg_weight',
+                               'use_reg_bias')):
+            defaults.setdefault('reg_l1', float(reg_config.get('l1', 1e-5)))
+            defaults.setdefault('reg_l2', float(reg_config.get('l2', 1e-5)))
+        merged[name] = defaults
+    return merged
+
+
+def _section_defaults(base, train_mode, keywords, activ_default,
+                      activ_alpha_default):
+    """Project one model's hyper dict onto the role-section vocabulary.
+
+    A schedule keyword is filled only when both fit modes carry the same
+    default: build_member_hyper mirrors every written keyword into the
+    retraining section, so a mode-specific default written here would
+    silently replace the other mode's value in a resumed folder.
+    """
+    model = base.get('model') or {}
+    schedule = base.get(train_mode) or base.get('training') or {}
+    other_mode = 'retraining' if train_mode == 'training' else 'training'
+    other = base.get(other_mode) or {}
+    predict = base.get('predict') or {}
+
+    values = {}
+    reg_config = {}
+    for keyword, (kind, (section, dotted)) in keywords.items():
+        if section == '_reg' or section == '_activation':
+            continue
+        if section == 'model':
+            value = _dig(model, dotted)
+        elif section == 'predict':
+            value = _dig(predict, dotted)
+        else:
+            value = _dig(schedule, dotted)
+            counterpart = _dig(other, dotted)
+            if counterpart is not None and counterpart != value:
+                value = None
+        if kind == 'reg':
+            values[keyword] = _reg_style(value)
+            if isinstance(value, dict):
+                reg_config.update(value.get('config') or {})
+        elif _fits(kind, value):
+            values[keyword] = value
+
+    activation = model.get('activ')
+    if isinstance(activation, dict):
+        config = activation.get('config') or {}
+        values['activ'] = str(activation.get('class_name') or activ_default)
+        values['activ_alpha'] = float(
+            config.get('alpha', activ_alpha_default))
+    return values, reg_config
+
+
+def _dig(container, dotted):
+    """Follow one dotted path inside a nested dict; None when absent."""
+    value = container
+    for part in dotted.split('.'):
+        if not isinstance(value, dict) or part not in value:
+            return None
+        value = value[part]
+    return value
+
+
+def _fits(kind, value):
+    """Whether one default value has the shape its keyword declares."""
+    if value is None:
+        return False
+    if kind == 'bool':
+        return isinstance(value, bool)
+    if kind == 'scalar':
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if kind in ('list', 'pairs'):
+        return isinstance(value, (list, tuple)) and len(value) > 0
+    if kind == 'text':
+        return isinstance(value, str) and value != ''
+    return False
+
+
+def _reg_style(value):
+    """Map the container's regularizer dict onto the keyword vocabulary."""
+    if not value:
+        return 'none'
+    name = value.get('class_name') if isinstance(value, dict) else value
+    style = str(name or '').strip().lower()
+    if style in ('l1_l2', 'l1l2'):
+        return 'l1_l2'
+    return style if style in ('l1', 'l2') else 'none'
