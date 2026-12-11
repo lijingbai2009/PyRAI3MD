@@ -38,6 +38,7 @@ import os
 
 import numpy as np
 
+from ..schema.normalize import derive_masses
 from .sampling import load_frequency_data, sample_initial_conditions
 
 
@@ -95,6 +96,18 @@ def read_init_xyz(path):
         If the file is empty or a frame is malformed (wrong natom,
         missing atom lines, or non-numeric columns).
     """
+    _symbols, frames = _read_init_frames(path)
+    return frames
+
+
+def read_init_symbols(path):
+    """Element labels of the first frame in `<title>.init.xyz`."""
+    symbols, _frames = _read_init_frames(path)
+    return symbols
+
+
+def _read_init_frames(path):
+    """Parse `<title>.init.xyz` into (first-frame symbols, frames)."""
     if not os.path.isfile(path):
         raise FileNotFoundError(
             "Initial condition file not found: %s" % path)
@@ -102,6 +115,7 @@ def read_init_xyz(path):
         lines = handler.read().splitlines()
 
     frames = []
+    symbols = []
     position = 0
     total = len(lines)
     while position < total:
@@ -121,6 +135,7 @@ def read_init_xyz(path):
                 "got %d" % (path, natom, total - position))
         coordinates = []
         velocities = []
+        labels = []
         for line in lines[position: position + natom]:
             tokens = line.split()
             if len(tokens) < 7:
@@ -132,13 +147,16 @@ def read_init_xyz(path):
             except ValueError:
                 raise ValueError(
                     "Non-numeric columns in %s: %r" % (path, line))
+            labels.append(tokens[0])
             coordinates.append(values[0:3])
             velocities.append(values[3:6])
         position += natom
+        if not frames:
+            symbols = labels
         frames.append((np.array(coordinates), np.array(velocities)))
     if not frames:
         raise ValueError("No frames found in %s" % path)
-    return frames
+    return symbols, frames
 
 
 def write_init_xyz(path, batch, atoms, comment='Init'):
@@ -341,3 +359,44 @@ def resolve_initial_conditions(state):
              'velocities': np.asarray(
                  sample['velocities']).tolist()}
             for sample in ensemble]
+
+
+def initial_condition_symbols(state):
+    """Element labels the configured initial-condition source carries."""
+    dynamics = state.pmd.dynamics
+    initcond = normalize_initcond(dynamics.initcond)
+    title = str(getattr(state.pmd.control, 'title', '') or 'pyrai3md')
+    if initcond in ('read', 'load'):
+        return list(read_init_symbols('%s.init.xyz' % title))
+    if initcond in ('wigner', 'boltzmann'):
+        freqdata = load_frequency_data(title, dynamics.format)
+        return [str(symbol) for symbol in freqdata.get('atoms', [])]
+    return []
+
+
+def adopt_initial_structure(state):
+    """Fill missing atom labels and masses from the initial-condition source.
+
+    Adaptive sampling can describe its starting structures in
+    `<title>.init.xyz` (read/load) or in the frequency record
+    (wigner/boltzmann), so the input itself may carry no geometry. The
+    execution graph is already built at this point, so the adopted
+    labels are also stamped onto each task's skill configuration.
+    """
+    system = state.pmd.system
+    if system.atoms:
+        return False
+    symbols = initial_condition_symbols(state)
+    if not symbols:
+        return False
+    system.atoms = list(symbols)
+    system.natom = len(symbols)
+    if not system.mass:
+        system.mass = derive_masses(symbols)
+    for _category, task in state.iter_tasks():
+        config = task.get('config') or {}
+        skill = config.get('skill_config')
+        if isinstance(skill, dict):
+            skill['atoms'] = list(symbols)
+            skill['natom'] = len(symbols)
+    return True

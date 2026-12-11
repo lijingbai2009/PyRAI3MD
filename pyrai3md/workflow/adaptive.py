@@ -261,8 +261,14 @@ class AdaptiveSampling(Workflow):
 
     @classmethod
     def prepare(cls, state):
-        """No pre-backend data work is required for this workflow."""
-        return None
+        """Adopt atom labels from the initial-condition source when absent.
+
+        A run that names no geometry in its input (initcond
+        read/load/wigner/boltzmann) takes its atoms from that source;
+        this runs before any backend exists so the skill sees them.
+        """
+        from .initcond import adopt_initial_structure
+        return adopt_initial_structure(state)
 
     @staticmethod
     def run_root(state):

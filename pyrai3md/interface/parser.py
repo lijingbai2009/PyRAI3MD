@@ -27,8 +27,9 @@ def parse_input(input_file):
     This is the single entry point for the Interface layer. It performs:
     1. Parse input file to raw section dict
     2. Load coordinate and velocity files
-    3. Validate that coordinates are resolved, unless the run is a read
-       extraction, which takes its geometry from the artifacts it opens
+    3. Validate that coordinates are resolved, unless the jobtype takes
+       its structure from somewhere else (read artifacts, train/search
+       datasets, prediction test data, adaptive initial conditions)
 
     Parameters
     ----------
@@ -69,10 +70,11 @@ def parse_input(input_file):
     # Resolve a skill-declared initial-guess file next to the input
     raw_config = _detect_initial_guess(raw_config, input_file)
 
-    # A read run opens finished artifacts and owns no structure: the
-    # geometry it returns comes from the artifacts themselves, so the
-    # input carries no atoms/coordinates to resolve.
-    if not _is_read_jobtype(raw_config):
+    # Machine-learning and extraction runs take their structure from
+    # somewhere other than the input (finished artifacts, a training or
+    # test dataset, the initial-condition source); every other jobtype
+    # needs atoms and coordinates resolved here.
+    if _needs_structure(raw_config):
         _validate_structure(raw_config)
 
     return raw_config
@@ -419,15 +421,20 @@ def _detect_initial_guess(raw_config, input_file):
     return raw_config
 
 
-def _is_read_jobtype(raw_config):
-    """Whether the input declares the read-only extraction jobtype.
+# Jobtypes that never read the input geometry: read extracts finished
+# artifacts, train and search fit a dataset.
+_STRUCTURE_FREE_JOBTYPES = frozenset({'read', 'train', 'search'})
 
-    Reads the declaration without normalizing or validating the rest of
-    the input: the read section and its checks belong to the schema
-    layer, this only decides whether the interface demands a geometry.
-    """
+# Adaptive sampling resolves its starting structures from one of these
+# sources instead of the input molecule block.
+_ADAPTIVE_STRUCTURE_SOURCES = frozenset(
+    {'read', 'load', 'wigner', 'boltzmann'})
+
+
+def _jobtype_tokens(raw_config):
+    """The declared jobtype tokens, before normalization or validation."""
     if not isinstance(raw_config, dict):
-        return False
+        return []
     control = raw_config.get('control')
     value = control.get('jobtype', '') if isinstance(control, dict) else ''
     if not value:
@@ -435,7 +442,56 @@ def _is_read_jobtype(raw_config):
                  or raw_config.get('jobtype') or '')
     if isinstance(value, (list, tuple)):
         value = ' '.join(str(item) for item in value)
-    return 'read' in str(value).lower().split()
+    return str(value).lower().split()
+
+
+def _needs_structure(raw_config):
+    """Whether the interface must resolve atoms and coordinates.
+
+    Only the declaration is inspected here: whether the named source
+    really exists is the workflow's own check.
+    """
+    tokens = _jobtype_tokens(raw_config)
+    if not tokens:
+        return True
+    if _STRUCTURE_FREE_JOBTYPES.intersection(tokens):
+        return False
+    if 'prediction' in tokens:
+        return not _declares_value(raw_config, 'pred_data')
+    if 'adaptive' in tokens:
+        initcond = _section_value(raw_config, ('md', 'dynamics'), 'initcond')
+        mode = str(initcond or '0').strip().lower()
+        return mode not in _ADAPTIVE_STRUCTURE_SOURCES
+    return True
+
+
+def _section_value(raw_config, names, key):
+    """First non-empty `key` value in one of the named sections."""
+    for name in names:
+        section = raw_config.get(name)
+        if isinstance(section, dict):
+            value = section.get(key)
+            if str(value if value is not None else '').strip():
+                return value
+    for name in names:
+        value = raw_config.get('%s.%s' % (name, key))
+        if str(value if value is not None else '').strip():
+            return value
+    return ''
+
+
+def _declares_value(raw_config, key):
+    """Whether any section (or dotted key) declares `key` non-empty."""
+    if str(raw_config.get(key) or '').strip():
+        return True
+    for name, value in raw_config.items():
+        if isinstance(value, dict):
+            if str(value.get(key) or '').strip():
+                return True
+        elif (isinstance(name, str) and name.endswith('.' + key)
+              and str(value or '').strip()):
+            return True
+    return False
 
 
 def _validate_structure(raw_config):

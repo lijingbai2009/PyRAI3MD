@@ -93,6 +93,20 @@ def normalize_jobtype(data):
     return data
 
 
+def derive_masses(atoms):
+    """Nuclear masses (amu) for an element list; [] when one is unknown."""
+    masses = []
+    for symbol in atoms:
+        sym = str(symbol).split('_')[0]
+        value = ATOMIC_MASS.get(sym)
+        if value is None:
+            value = ATOMIC_MASS.get(sym[:1].upper() + sym[1:].lower())
+        if value is None:
+            return []
+        masses.append(float(value))
+    return masses
+
+
 def compute_derived_quantities(data):
     """Compute derived quantities from the configuration data.
 
@@ -127,17 +141,8 @@ def compute_derived_quantities(data):
     # downstream guards and logs report it.
     mass = data.get('mass') or []
     if natom > 0 and len(mass) != natom:
-        derived = []
-        for symbol in atoms:
-            sym = str(symbol).split('_')[0]  # Strip isotope label
-            value = ATOMIC_MASS.get(sym)
-            if value is None:
-                value = ATOMIC_MASS.get(sym[:1].upper() + sym[1:].lower())
-            if value is None:
-                derived = None
-                break
-            derived.append(float(value))
-        if derived is not None:
+        derived = derive_masses(atoms)
+        if derived:
             data['mass'] = derived
 
     # Compute total_electron from atoms and charge

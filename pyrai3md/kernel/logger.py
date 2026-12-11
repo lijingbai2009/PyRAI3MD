@@ -196,6 +196,14 @@ _TABLE_FIELDS = {
     'point_charges': 'charge',
 }
 
+# Structure fields that describe the geometry read from the input. A run
+# that took its structure elsewhere (read/train/search, pred_data,
+# adaptive initial conditions) carries none of them, and printing empty
+# tables would misreport that as "read but empty".
+_STRUCTURE_FIELDS = frozenset({
+    'atoms', 'mass', 'coordinates', 'velocities', 'target_coord',
+})
+
 # How many atom numbers one line of the constraint plan is allowed to carry.
 # A wall on thirty atoms prints its count, not its list: the numbers are in the
 # input, and the point of this block is which entity holds which scope.
@@ -464,11 +472,20 @@ class RunLogger:
             return
 
         atoms = getattr(state.pmd.system, 'atoms', [])
+        coordinates = getattr(state.pmd.system, 'coordinates', [])
+        no_structure = not atoms and not coordinates
         text = '\n  &%s\n%s\n' % (name, '-' * 79)
         for key, value in submodel.model_dump().items():
+            if no_structure and key in _STRUCTURE_FIELDS:
+                continue
             table_kind = _TABLE_FIELDS.get(key)
-            if table_kind == 'coord' and value and len(value) == len(atoms):
-                text += '  %-24s\n%s' % (key, print_coord(atoms, value))
+            if table_kind == 'coord':
+                if not value:
+                    continue
+                if len(value) == len(atoms):
+                    text += '  %-24s\n%s' % (key, print_coord(atoms, value))
+                else:
+                    text += '  %-24s %s\n' % (key, value)
             elif table_kind == 'charge' and value:
                 text += '  %-24s\n%s' % (key, print_charges(value))
             else:
