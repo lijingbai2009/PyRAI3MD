@@ -38,7 +38,10 @@ _METHODS = ('mlp_e', 'mlp_eg', 'mlp_g2', 'mlp_nac', 'mlp_nac2',
 # channels mean and how wide they are: 'energy_grad' holds one channel per
 # electronic state, 'nac' one per declared coupling pair, and 'soc' one per
 # declared spin-orbit pair.
-ROLE_ENERGY = 'energy_grad'
+ROLE_E = 'energy'
+ROLE_EG = 'energy_grad'
+ROLE_G = 'grad'
+ROLE_ENERGY = ROLE_EG          # historical spelling of the energy role
 ROLE_NAC = 'nac'
 ROLE_SOC = 'soc'
 
@@ -101,7 +104,9 @@ PROFILE_ENSEMBLES = {
 # trained members land in, because the two spellings differ for the
 # energy family.
 ROLE_SECTIONS = {
-    ROLE_ENERGY: 'eg',
+    ROLE_E: 'e',
+    ROLE_EG: 'eg',
+    ROLE_G: 'g',
     ROLE_NAC: 'nac',
     ROLE_SOC: 'soc',
 }
@@ -111,9 +116,9 @@ ROLE_SECTIONS = {
 # coupling pairs; the spin-orbit family spans the declared spin-orbit pairs,
 # because one SOC matrix element is one scalar output.
 CHANNEL_COUNT = {
-    'mlp_e': {ROLE_ENERGY: 'nstate', ROLE_SOC: 'nsoc'},
-    'mlp_eg': {ROLE_ENERGY: 'nstate'},
-    'mlp_g2': {ROLE_ENERGY: 'nstate'},
+    'mlp_e': {ROLE_E: 'nstate', ROLE_EG: 'nstate', ROLE_SOC: 'nsoc'},
+    'mlp_eg': {ROLE_EG: 'nstate'},
+    'mlp_g2': {ROLE_G: 'nstate', ROLE_EG: 'nstate'},
     'mlp_nac': {ROLE_NAC: 'nstate'},
     'mlp_nac2': {ROLE_NAC: 'nnac'},
 }
@@ -234,10 +239,27 @@ _UNSERVED_ITERATION_JOBTYPES = frozenset({'optimize', 'surface_hopping'})
 # g2 = mlp_g2), the coupling token selects mlp_nac or mlp_nac2, and the
 # spin-orbit role is always fitted by mlp_e. Underscore names stay the
 # historical spelling and are preferred when one exists.
-_CANONICAL_ENERGY = {'e': 'mlp_e', 'eg': 'mlp_eg', 'g2': 'mlp_g2'}
-_CANONICAL_NAC = {'nac': 'mlp_nac', 'nac2': 'mlp_nac2'}
-_ENERGY_TOKENS = {model: token for token, model in _CANONICAL_ENERGY.items()}
-_NAC_TOKENS = {model: token for token, model in _CANONICAL_NAC.items()}
+_CANONICAL_ROLE = {
+    'e': (ROLE_E, 'mlp_e'),
+    'eg': (ROLE_EG, 'mlp_eg'),
+    'g': (ROLE_G, 'mlp_g2'),
+    'g2': (ROLE_G, 'mlp_g2'),      # historical token for the g role
+    'nac': (ROLE_NAC, 'mlp_nac2'),
+    'soc': (ROLE_SOC, 'mlp_e'),
+}
+_ENERGY_TOKENS = {'mlp_e': 'e', 'mlp_eg': 'eg', 'mlp_g2': 'g'}
+_NAC_TOKENS = {'mlp_nac': 'nac', 'mlp_nac2': 'nac'}
+TYPE_FIELDS = {'e': 'e_type', 'eg': 'eg_type', 'g': 'g_type',
+               'soc': 'soc_type', 'nac': 'nac_type'}
+ROLE_ORDER = ('e', 'eg', 'g', 'nac', 'soc')
+ROLE_BLOCKS = ('e', 'e2', 'eg', 'eg2', 'g', 'g2',
+               'nac', 'nac2', 'soc', 'soc2')
+CHANNEL_TOKENS = {
+    'energy': ('e', 'eg'),
+    'gradient': ('g', 'eg'),
+    'nac': ('nac',),
+    'soc': ('soc',),
+}
 
 
 def parse_role_profile(profile):
@@ -255,39 +277,21 @@ def parse_role_profile(profile):
     if len(parts) < 1 or any(not part for part in parts):
         return None
 
-    energy = nac = None
-    soc = False
+    roles = []
     for token in parts:
-        if token in _CANONICAL_ENERGY:
-            if energy is not None:
-                return None
-            energy = _CANONICAL_ENERGY[token]
-        elif token in _CANONICAL_NAC:
-            if nac is not None:
-                return None
-            nac = _CANONICAL_NAC[token]
-        elif token == ROLE_SOC:
-            if soc:
-                return None
-            soc = True
-        else:
+        canonical = 'g' if token == 'g2' else token
+        if canonical not in _CANONICAL_ROLE or canonical in roles:
             return None
-    if energy is None and nac is None and not soc:
+        roles.append(canonical)
+    if not roles:
         return None
-
-    ensembles = []
-    if energy is not None:
-        ensembles.append((ROLE_ENERGY, energy))
-    if nac is not None:
-        ensembles.append((ROLE_NAC, nac))
-    if soc:
-        ensembles.append((ROLE_SOC, 'mlp_e'))
+    if 'eg' in roles and ('e' in roles or 'g' in roles):
+        return None
     return {
-        'ensembles': tuple(ensembles),
-        'method': energy or nac or 'mlp_e',
+        'ensembles': tuple(_CANONICAL_ROLE[token] for token in roles),
+        'method': _CANONICAL_ROLE[roles[0]][1],
         'training': training,
-        'roles': {'energy': energy is not None, 'nac': nac is not None,
-                  'soc': soc},
+        'roles': {token: True for token in roles},
         'legacy': False,
     }
 
@@ -356,6 +360,127 @@ def compose_role_profile(method, energy, nac, soc, training=False):
     if training:
         name += '_train'
     return name
+
+
+def _type_values(config):
+    """Read the five role selectors and enforce the combination rules."""
+    values = {}
+    for token in ROLE_ORDER:
+        raw = config.get(TYPE_FIELDS[token], 0)
+        try:
+            value = int(raw or 0)
+        except (TypeError, ValueError):
+            raise ValueError(
+                "%s must be 0, 1 or 2, got %r"
+                % (TYPE_FIELDS[token], raw))
+        if value not in (0, 1, 2):
+            raise ValueError(
+                "%s must be 0, 1 or 2, got %d"
+                % (TYPE_FIELDS[token], value))
+        values[token] = value
+    if values['e'] and values['eg']:
+        raise ValueError(
+            "e_type and eg_type are alternatives for the energy role; "
+            "set only one of them")
+    if values['g'] and values['eg']:
+        raise ValueError(
+            "g_type and eg_type are alternatives: eg already provides "
+            "the gradient; set only one of them")
+    if not any(values.values()):
+        raise ValueError(
+            "no role is enabled; set at least one of e_type, eg_type, "
+            "g_type, soc_type, nac_type to 1 or 2")
+    return values
+
+
+def derive_profile(config, jobtype='', driver='main'):
+    """Derive the internal profile from the role selectors.
+
+    Returns a mapping with the profile name, its (folder, model type)
+    ensembles, the selected role tokens and the effective member count.
+    Raises ValueError for a combination the skill cannot run.
+    """
+    values = _type_values(config)
+    active = [token for token in ROLE_ORDER if values[token]]
+    type2 = [token for token in active if values[token] == 2]
+    type1 = [token for token in active if values[token] == 1]
+    if type2 and type1:
+        raise ValueError(
+            "type 1 and type 2 roles cannot be mixed in one run: type 1 "
+            "broadcasts one hyperparameter set to mult_nn members, type 2 "
+            "carries exactly two sets")
+    if type2:
+        stated = int(config.get('mult_nn') or 0)
+        if stated:
+            raise ValueError(
+                "mult_nn is mutually exclusive with a type-2 role; the "
+                "type-2 blocks already define exactly two members")
+        members = 2
+    else:
+        stated = int(config.get('mult_nn') or 0)
+        if stated < 0:
+            raise ValueError("mult_nn must be >= 1, got %d" % stated)
+        members = stated or 2
+
+    tokens = set(str(jobtype or '').lower().split())
+    if tokens & {'train', 'search'}:
+        selected = list(active)
+        training = True
+    elif tokens & {'predict', 'prediction'}:
+        selected = list(active)
+        training = False
+    else:
+        if 'md' in tokens:
+            if driver != 'main':
+                raise ValueError(
+                    "a dynamics run under driver=%r would ask this skill "
+                    "to propagate the nuclei; it serves per-step "
+                    "properties only" % driver)
+            requested = {'energy', 'gradient', 'nac'}
+            if 'soc' in tokens:
+                requested.add('soc')
+        else:
+            requested = {channel for channel in CHANNEL_TOKENS
+                         if channel in tokens}
+            if not requested:
+                raise ValueError(
+                    "jobtype %r asks for no property this skill serves"
+                    % jobtype)
+        selected = []
+        for channel in ('energy', 'gradient', 'nac', 'soc'):
+            if channel not in requested:
+                continue
+            providers = [token for token in active
+                         if token in CHANNEL_TOKENS[channel]]
+            if not providers:
+                raise ValueError(
+                    "jobtype %r asks for %s, but no active role produces "
+                    "it; set %s" % (jobtype, channel, _provider_hint(channel)))
+            for provider in providers:
+                if provider not in selected:
+                    selected.append(provider)
+        selected = [token for token in ROLE_ORDER if token in selected]
+        training = False
+
+    profile = '-'.join(selected)
+    if training:
+        profile += '_train'
+    return {
+        'profile': profile,
+        'ensembles': tuple(_CANONICAL_ROLE[token] for token in selected),
+        'tokens': selected,
+        'members': members,
+        'training': training,
+        'types': values,
+    }
+
+
+def _provider_hint(channel):
+    """The selector a missing service channel asks the user to enable."""
+    return {'energy': 'e_type or eg_type',
+            'gradient': 'g_type or eg_type',
+            'nac': 'nac_type',
+            'soc': 'soc_type'}.get(channel, 'the matching role')
 
 
 def resolve_profile(method, jobtype, driver='main'):

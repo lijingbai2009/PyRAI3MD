@@ -33,7 +33,7 @@ import os
 
 import numpy as np
 
-from ..schema.method import (ROLE_ENERGY, ROLE_NAC, ROLE_SOC,
+from ..schema.method import (ROLE_E, ROLE_EG, ROLE_G, ROLE_NAC, ROLE_SOC,
                              profile_ensembles)
 from ..schema.reference import BOHR_TO_ANGSTROM
 
@@ -81,7 +81,8 @@ def _model_channels(container, folder, model_type):
 def _declared_channels(config, folder):
     """Return the channel count the config declares for one role."""
     return {'nac': config.system.nnac, 'soc': config.system.nsoc,
-            'energy_grad': config.system.nstate}[folder]
+            ROLE_E: config.system.nstate, ROLE_EG: config.system.nstate,
+            ROLE_G: config.system.nstate}[folder]
 
 
 def _scalar_axis(array, pairs, pair_map):
@@ -220,8 +221,6 @@ def open_container(config, NeuralNetPes):
     # folder trained for another pair set would otherwise be reported
     # under the wrong state names.
     for name, model_type in ensembles:
-        if name == ROLE_ENERGY:
-            continue
         built = _model_channels(container, name, model_type)
         declared = int(_declared_channels(config, name))
         if built is not None and built != declared:

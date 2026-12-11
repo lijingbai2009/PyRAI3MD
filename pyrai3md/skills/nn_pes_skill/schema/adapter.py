@@ -28,6 +28,54 @@ from .config import (SkillConfig, Config,
                      FIELD_TO_SUBMODEL, SUBMODEL_CLASSES)
 
 
+# Classic spellings of the role selectors.
+INPUT_ALIASES = {
+    'nn_e_type': 'e_type',
+    'nn_eg_type': 'eg_type',
+    'nn_g_type': 'g_type',
+    'nn_soc_type': 'soc_type',
+    'nn_nac_type': 'nac_type',
+}
+
+# User-facing keywords retired by the role-selector surface. `method` is
+# gone entirely; `profile` is derived internally and only accepted when
+# the framework stamped it (the marker below).
+RETIRED_INPUTS = {
+    'method': ('write the role selectors instead: e_type, eg_type, '
+               'g_type, soc_type, nac_type (0/1/2)'),
+    'profile': ('the profile is derived from the role selectors; remove '
+                'profile and set the *_type keywords'),
+}
+DERIVED_PROFILE_MARKER = '_profile_derived'
+
+
+def apply_input_aliases(raw_dict):
+    """Map classic selector spellings onto the canonical names."""
+    for alias, canonical in INPUT_ALIASES.items():
+        if alias in raw_dict and canonical not in raw_dict:
+            raw_dict[canonical] = raw_dict.pop(alias)
+    return raw_dict
+
+
+REJECT_RETIRED_INPUTS = False  # framework merge enforces user inputs
+
+
+def reject_retired_inputs(raw_dict):
+    """Refuse user method/profile; the internal profile carries a marker."""
+    if not REJECT_RETIRED_INPUTS:
+        return
+    for key, hint in RETIRED_INPUTS.items():
+        if key not in raw_dict:
+            continue
+        value = raw_dict.get(key)
+        empty = value is None or value == '' or value == []
+        if empty:
+            continue
+        if key == 'profile' and raw_dict.get(DERIVED_PROFILE_MARKER):
+            continue
+        raise ValueError("nn_pes_skill: `%s` is retired; %s" % (key, hint))
+
+
 # Retired compute-resource spellings (#306).
 RETIRED_RESOURCES = {
     'num_thread': ('`thread` (standalone) or `nn_pes_thread` (the nn_pes skill '
@@ -102,6 +150,9 @@ def build_config(raw_config: Any) -> SkillConfig:
         _section = raw_dict.get(_section_name)
         if isinstance(_section, dict):
             raw_dict = {**raw_dict, **_section}
+
+    raw_dict = apply_input_aliases(dict(raw_dict))
+    reject_retired_inputs(raw_dict)
 
     # Retired spellings are refused instead of dropped (#306).
     reject_retired_resources(raw_dict)

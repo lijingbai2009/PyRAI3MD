@@ -12,21 +12,21 @@ import unittest
 
 from pyrai3md.skills.nn_pes_skill import query
 from pyrai3md.skills.nn_pes_skill.schema.method import (
-    ROLE_ENERGY, ROLE_NAC, ROLE_SOC, parse_role_profile, profile_ensembles,
-    profile_info, resolve_profile)
+    ROLE_E, ROLE_EG, ROLE_G, ROLE_NAC, ROLE_SOC, parse_role_profile,
+    profile_ensembles, profile_info, resolve_profile)
 
 
 class TestRoleProfileParsing(unittest.TestCase):
 
     def test_role_tokens_map_to_ensembles(self):
         cases = {
-            'eg-soc': ((ROLE_ENERGY, 'mlp_eg'), (ROLE_SOC, 'mlp_e')),
-            'e-soc': ((ROLE_ENERGY, 'mlp_e'), (ROLE_SOC, 'mlp_e')),
-            'g2-soc': ((ROLE_ENERGY, 'mlp_g2'), (ROLE_SOC, 'mlp_e')),
-            'nac-soc': ((ROLE_NAC, 'mlp_nac'), (ROLE_SOC, 'mlp_e')),
-            'nac2-soc': ((ROLE_NAC, 'mlp_nac2'), (ROLE_SOC, 'mlp_e')),
-            'eg-nac2-soc': ((ROLE_ENERGY, 'mlp_eg'),
-                            (ROLE_NAC, 'mlp_nac2'), (ROLE_SOC, 'mlp_e')),
+            'eg-soc': ((ROLE_EG, 'mlp_eg'), (ROLE_SOC, 'mlp_e')),
+            'e-soc': ((ROLE_E, 'mlp_e'), (ROLE_SOC, 'mlp_e')),
+            'g-soc': ((ROLE_G, 'mlp_g2'), (ROLE_SOC, 'mlp_e')),
+            'g2-soc': ((ROLE_G, 'mlp_g2'), (ROLE_SOC, 'mlp_e')),
+            'nac-soc': ((ROLE_NAC, 'mlp_nac2'), (ROLE_SOC, 'mlp_e')),
+            'eg-nac-soc': ((ROLE_EG, 'mlp_eg'),
+                           (ROLE_NAC, 'mlp_nac2'), (ROLE_SOC, 'mlp_e')),
             'soc': ((ROLE_SOC, 'mlp_e'),),
         }
         for name, ensembles in cases.items():
@@ -56,7 +56,7 @@ class TestServingComposition(unittest.TestCase):
             ('mlp_eg', 'energy gradient soc'): 'eg-soc',
             ('mlp_e', 'energy soc'): 'e-soc',
             ('mlp_eg', 'energy gradient nac soc'): 'eg-nac-soc',
-            ('mlp_nac2', 'nac soc'): 'nac2-soc',
+            ('mlp_nac2', 'nac soc'): 'nac-soc',
             ('mlp_eg', 'md'): 'eg-nac',
         }
         for (method, jobtype), expected in cases.items():

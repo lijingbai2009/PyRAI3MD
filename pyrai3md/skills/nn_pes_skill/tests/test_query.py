@@ -48,11 +48,12 @@ class TestMetadata(unittest.TestCase):
         # The framework folds a declared block into the skill config and
         # renders it back out of a yaml; it can only do that if the block
         # names are visible here instead of hardcoded upstream.
-        # One block per network family the skill can fit or serve: the
-        # energy+gradient one, the coupling one, and the spin-orbit one.
-        self.assertEqual(query.get_metadata()['subsections'],
-                         ['eg', 'nac', 'soc'])
-        self.assertEqual(query.get_subsections(), ['eg', 'nac', 'soc'])
+        # One block per network family and its optional second
+        # hyperparameter set: e/eg/g/nac/soc plus their *2 blocks.
+        expected = ['e', 'e2', 'eg', 'eg2', 'g', 'g2',
+                    'nac', 'nac2', 'soc', 'soc2']
+        self.assertEqual(query.get_metadata()['subsections'], expected)
+        self.assertEqual(query.get_subsections(), expected)
 
     def test_declared_units_are_the_ones_the_code_uses(self):
         # The manifest is a promise to a reader; schema/reference.py is what
@@ -116,7 +117,9 @@ class TestDefaults(unittest.TestCase):
                         'fin_velocity', 'state_label', 'state_spin',
                         'nac_pair_map', 'soc_pair_map', 'transition_pair',
                         'natom', 'npair', 'nsoc', 'nnac', 'nstate',
-                        'current_state'}
+                        'current_state',
+                        # legacy family selector, refused in new input
+                        'method'}
         missing = set(FIELD_TO_SUBMODEL) - not_settable - set(defaults)
         self.assertEqual(missing, set(),
                          'fields missing from DEFAULT: %s' % sorted(missing))

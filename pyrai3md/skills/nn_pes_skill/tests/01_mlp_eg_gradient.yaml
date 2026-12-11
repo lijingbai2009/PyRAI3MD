@@ -9,6 +9,7 @@ name: nn_pes_eg_gradient_test
     # it arrives with the network rather than with the request.
 
 input:
+  jobtype: energy gradient
   atoms: [C, C, C, C, C, C, H, H, H, H, H, H, C, H, C, C, O, H]
   coordinates:
     - [-2.9083132, 7.8411096, -0.0702194]
@@ -33,8 +34,7 @@ input:
   multiplicity: 1
   nstate: 2
   state_spin: [0, 0]
-  profile: mlp_eg_gradient
-  method: mlp_eg
+  eg_type: 1
   execution_mode: local
   scratch_path: ./tmp
   # Named here rather than derived: the flat config the skill entry point

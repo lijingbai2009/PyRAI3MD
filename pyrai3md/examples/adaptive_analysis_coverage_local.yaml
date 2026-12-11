@@ -84,7 +84,7 @@ adaptive:
   analyze_local_tolerance: 0.0
   analyze_global_tolerance: 1.0
 nn:
-  method: mlp_eg
+  eg_type: 1
   modeldir: ./nn_ethylene_init
   train_data: ./egs_ethylene_100.json
   mult_nn: 2

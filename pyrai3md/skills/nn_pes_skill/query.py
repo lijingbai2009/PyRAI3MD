@@ -96,6 +96,7 @@ def get_metadata():
         'resources': dict(manifest.get('resources') or {}),
         'requires': list(manifest.get('requires', [])),
         'subsections': list(manifest.get('subsections', [])),
+        'retired_inputs': dict(manifest.get('retired_inputs') or {}),
         'searchable': get_searchable(),
         'search_targets': get_search_targets(),
         # The result channels a machine-learning call must return, and
@@ -129,6 +130,51 @@ def model_dir_name(title, key=''):
     return 'NN-%s-%s' % (title, key) if key else 'NN-%s' % title
 
 
+def _has_role_types(config):
+    """Whether any role selector is set (a malformed value counts)."""
+    from .schema.method import ROLE_ORDER, TYPE_FIELDS
+    for token in ROLE_ORDER:
+        raw = (config or {}).get(TYPE_FIELDS[token], 0)
+        if raw in (None, '', 0, '0'):
+            continue
+        return True
+    return False
+
+
+def get_member_count(config):
+    """Effective ensemble size: type 1 from mult_nn, type 2 exactly two."""
+    from .schema.method import derive_profile
+    config = dict(config or {})
+    if _has_role_types(config):
+        try:
+            return derive_profile(config, 'train', 'main')['members']
+        except ValueError:
+            pass
+    return int(config.get('mult_nn') or 0) or 2
+
+
+def prepare_skill_config(config, driver='main'):
+    """Normalise selectors and stamp the derived profile and member count.
+
+    The framework calls this after merging the skill sections and before
+    its legacy profile resolution. A config without selectors is returned
+    untouched so the transitional method/profile surface keeps working.
+    """
+    from .schema.adapter import (DERIVED_PROFILE_MARKER,
+                                 apply_input_aliases)
+    from .schema.method import derive_profile
+    merged = apply_input_aliases(dict(config or {}))
+    if not _has_role_types(merged):
+        return merged
+    info = derive_profile(
+        merged, str(merged.get('jobtype') or ''), driver)
+    merged['profile'] = info['profile']
+    merged['mult_nn'] = info['members']
+    merged['method'] = ''
+    merged[DERIVED_PROFILE_MARKER] = True
+    return merged
+
+
 def scan_requirements(skill_config):
     """The training facts a grid scan needs, resolved by this skill.
 
@@ -156,17 +202,29 @@ def scan_requirements(skill_config):
         When no trainable profile matches (or several do and none was
         pinned), or when the declared train_mode cannot describe a scan.
     """
-    from .schema.method import profile_info
+    from .schema.method import ROLE_ORDER, TYPE_FIELDS, derive_profile, profile_info
 
     config = dict(skill_config or {})
     targets = get_search_targets()
     pinned = str(config.get('profile') or '')
     method = str(config.get('method') or '')
     pinned_info = profile_info(pinned) if pinned else None
-    if pinned_info is not None and pinned_info['training']:
+    if _has_role_types(config):
+        info = derive_profile(config, 'train', 'main')
+        if any(value == 2 for value in info['types'].values()):
+            raise ValueError(
+                "a grid scan varies one hyperparameter set per point; a "
+                "type-2 role already carries two fixed sets, so it cannot "
+                "be scanned. Continue a trained surface with a single "
+                "train run instead")
+        profile = info['profile']
+        members = info['members']
+    elif pinned_info is not None and pinned_info['training']:
         profile = pinned
+        members = int(config.get('mult_nn') or 1)
     elif pinned in targets:
         profile = pinned
+        members = int(config.get('mult_nn') or 1)
     else:
         candidates = sorted(name for name, entry in targets.items()
                             if entry.get('method') == method)
@@ -182,6 +240,7 @@ def scan_requirements(skill_config):
                 "profile in the skill section to say which one the scan fits"
                 % (method, ', '.join(candidates)))
         profile = candidates[0]
+        members = int(config.get('mult_nn') or 1)
     mode = str(config.get('train_mode') or 'training')
     if mode != 'training':
         raise ValueError(
@@ -195,7 +254,7 @@ def scan_requirements(skill_config):
         'profile': profile,
         'train_data': str(config.get('train_data') or ''),
         'mode': mode,
-        'members': int(config.get('mult_nn') or 1),
+        'members': members,
     }
 
 
@@ -606,20 +665,26 @@ def fill_section_defaults(config):
         name = ROLE_SECTIONS.get(folder)
         if not name:
             continue
-        defaults, reg_config = _section_defaults(
-            default_hyperparameters(model_type), train_mode,
-            HYPER_KEYWORDS, ACTIVATION_DEFAULT, ACTIVATION_ALPHA_DEFAULT)
-        written = merged.get(name)
-        if isinstance(written, dict):
-            defaults.update(written)
-        # The strength keywords are shared by the three regularizer
-        # switches; they describe something only when a switch is on.
-        if any(str(defaults.get(keyword, 'none')).lower() != 'none'
-               for keyword in ('use_reg_activ', 'use_reg_weight',
-                               'use_reg_bias')):
-            defaults.setdefault('reg_l1', float(reg_config.get('l1', 1e-5)))
-            defaults.setdefault('reg_l2', float(reg_config.get('l2', 1e-5)))
-        merged[name] = defaults
+        for section in (name, name + '2'):
+            written = merged.get(section)
+            if section.endswith('2') and not (
+                    isinstance(written, dict) and written):
+                continue
+            defaults, reg_config = _section_defaults(
+                default_hyperparameters(model_type), train_mode,
+                HYPER_KEYWORDS, ACTIVATION_DEFAULT, ACTIVATION_ALPHA_DEFAULT)
+            if isinstance(written, dict):
+                defaults.update(written)
+            # The strength keywords are shared by the three regularizer
+            # switches; they describe something only when a switch is on.
+            if any(str(defaults.get(keyword, 'none')).lower() != 'none'
+                   for keyword in ('use_reg_activ', 'use_reg_weight',
+                                   'use_reg_bias')):
+                defaults.setdefault(
+                    'reg_l1', float(reg_config.get('l1', 1e-5)))
+                defaults.setdefault(
+                    'reg_l2', float(reg_config.get('l2', 1e-5)))
+            merged[section] = defaults
     return merged
 
 

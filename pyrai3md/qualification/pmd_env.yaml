@@ -1751,9 +1751,8 @@ skills:
     # and couplings, the framework's own convention. There is no unit keyword:
     # the only rule a file has to satisfy is that its energy and its gradient
     # describe one surface, and the trainer enforces that.
-    # Ensemble size. This is what decides how many member groups of a
-    # hyperparameter are read: fewer broadcast, surplus are ignored.
-    mult_nn: 2
+    # Ensemble size is decided by the role selectors (type 1 uses mult_nn,
+    # type 2 fixes two members), so no default is stated here.
     nstate: 2
     # Device index per training subprocess. ';' separates the ensemble
     # members and one value broadcasts to all of them, exactly as a

@@ -627,7 +627,7 @@ class TestAdaptiveExamplePlans(unittest.TestCase):
             'molecule': dict(molecule or {}),
             'adaptive': {'maxiter': 1},
             'nn': {
-                'method': 'mlp_eg',
+                'eg_type': 1,
                 'modeldir': './unused-model',
                 'train_data': './unused-data.json',
                 'mult_nn': 1,

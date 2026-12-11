@@ -860,8 +860,11 @@ class AdaptiveSampling(Workflow):
 
     def _require_servable(self, task, surface, modeldir):
         skill = self._skill_config(task)
+        count = getattr(surface.get('query'), 'get_member_count', None)
+        members = (count(skill) if callable(count)
+                   else int(skill.get('mult_nn') or 1))
         context = {'query_module': surface['query_module'],
-                   'members': int(skill.get('mult_nn') or 1)}
+                   'members': members}
         try:
             complete = folder_complete(context, modeldir)
         except FileNotFoundError:
@@ -993,7 +996,10 @@ class AdaptiveSampling(Workflow):
                     "explore_udd/explore_gap cannot be combined with a "
                     "&system_constraint metadynamics bias: both add a "
                     "propagation potential")
-            members = int(self._skill_config(ml_task).get('mult_nn') or 1)
+            ml_skill = self._skill_config(ml_task)
+            count = getattr(surface.get('query'), 'get_member_count', None)
+            members = (count(ml_skill) if callable(count)
+                       else int(ml_skill.get('mult_nn') or 1))
             if predict_mode > members:
                 raise ValueError(
                     "predict_mode=%d names a member outside the %d-member "

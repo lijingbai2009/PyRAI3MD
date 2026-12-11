@@ -68,7 +68,8 @@ CASE = {
     # that split rather than by an enumeration of its own.
     'molecule': {'charges': 0, 'multiplicity': 1, 'ci': '2 1', 'spin': '0 1',
                  'coupling': '1 2, 1 3, 2 3'},
-    'nn': {'modeldir': './tmp/nn_models', 'mult_nn': 2, 'gpu': '-1',
+    'nn': {'modeldir': './tmp/nn_models', 'eg_type': 1, 'soc_type': 1,
+           'mult_nn': 2, 'gpu': '-1',
            'train_data': './training.json', 'train_mode': 'training',
            'shuffle': True,
            'soc': {'epo': '900;700', 'batch_size': 16},
@@ -87,8 +88,9 @@ CASE = {
 # Fields this contract is about: the shared block, the role section, and
 # the state bookkeeping the role section is read against.
 _KEYS = ('modeldir', 'mult_nn', 'train_data', 'train_mode', 'shuffle',
-         'gpu', 'eg', 'nac', 'soc', 'nstate', 'nnac', 'nsoc',
-         'nac_pair_map', 'soc_pair_map', 'profile', 'method')
+         'gpu', 'e_type', 'eg_type', 'g_type', 'soc_type', 'nac_type',
+         'eg', 'nac', 'soc', 'nstate', 'nnac', 'nsoc',
+         'nac_pair_map', 'soc_pair_map')
 
 # The hyperparameter subset whose member axis is compared, as written into
 # the container's dictionary (section, dotted key).

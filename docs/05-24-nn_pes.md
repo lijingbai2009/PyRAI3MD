@@ -6,49 +6,43 @@ parent: "5. Keyword sections"
 
 The nn_pes section configures the nn_pes skill, which serves a trained neural-network potential energy surface and also owns the training run that produces it. It is the implementation of the nn theory label and is spelled &NN_PES in the classic input, nn in YAML and agent JSON. It is read when nn appears in the theory queue of &CONTROL.
 
-The model container is a folder tree. Three ensembles live under modeldir, one folder per role: energy_grad for energies and gradients, nac for coupling vectors and soc for spin-orbit scalars. Each ensemble carries its own hyperparameter block, &EG, &NAC or &SOC, and this section selects the data, the ensemble size, the device and the runtime. The framework parity keys at the end of the list are documented once in [Section 5.2](05-02-system-molecule.html).
+The model container is a folder tree. Up to four folders live under modeldir, one per enabled network: energy (mlp_e energy), energy_grad (mlp_eg energy+gradient), grad (mlp_g2 gradient), nac (couplings) and soc (spin-orbit scalars). Each network carries its own hyperparameter block (e/eg/g/nac/soc, and the *2 partner for a type-2 role), and the role selectors decide which of them a run trains or loads. The framework parity keys at the end of the list are documented once in [Section 5.2](05-02-system-molecule.html).
 
-The skill exposes the following profiles. A profile fixes the method and the set of properties a calculation returns.
+A run selects its networks with five role selectors. Each value is 0 (role off), 1 (one hyperparameter set broadcast to `mult_nn` members) or 2 (exactly two hyperparameter sets, written as the role block and its `role2` partner):
 
-| Profile | Capability | Method |
-| :--- | :--- | :--- |
-| mlp_e_energy | energy | mlp_e |
-| mlp_e_train | energy | mlp_e |
-| mlp_e_soc | soc | mlp_e |
-| mlp_e_soc_train | soc | mlp_e |
-| mlp_eg_energy | energy | mlp_eg |
-| mlp_eg_gradient | gradient | mlp_eg |
-| mlp_eg_train | energy | mlp_eg |
-| mlp_g2_gradient | gradient | mlp_g2 |
-| mlp_g2_train | gradient | mlp_g2 |
-| mlp_nac_nac | nac | mlp_nac |
-| mlp_nac_train | nac | mlp_nac |
-| mlp_nac2_nac | nac | mlp_nac2 |
-| mlp_nac2_train | nac | mlp_nac2 |
-| eg_nac_energy | energy | eg_nac |
-| eg_nac_gradient | gradient | eg_nac |
-| eg_nac_nac | nac | eg_nac |
-| eg_nac_train | energy | eg_nac |
-| eg_nac2_energy | energy | eg_nac2 |
-| eg_nac2_gradient | gradient | eg_nac2 |
-| eg_nac2_nac | nac | eg_nac2 |
-| eg_nac2_train | energy | eg_nac2 |
-| eg_nac_soc | soc | eg_nac |
-| eg_nac_soc_train | soc | eg_nac |
-| eg_nac2_soc | soc | eg_nac2 |
-| eg_nac2_soc_train | soc | eg_nac2 |
+| Selector | Folder | Network family | Hyperparameter blocks |
+| :--- | :--- | :--- | :--- |
+| `e_type` | `energy` | mlp_e (energy only) | `e`, `e2` |
+| `eg_type` | `energy_grad` | mlp_eg (energy + gradient) | `eg`, `eg2` |
+| `g_type` | `grad` | mlp_g2 (gradient only) | `g`, `g2` |
+| `soc_type` | `soc` | mlp_e (spin-orbit scalars) | `soc`, `soc2` |
+| `nac_type` | `nac` | mlp_nac2 (couplings) | `nac`, `nac2` |
 
-**Role-set profiles** - Any non-empty combination of the three roles can be written with role tokens joined by `-`, optionally followed by `_train`. The energy token selects the energy family (`e` = mlp_e, `eg` = mlp_eg, `g2` = mlp_g2), the coupling token selects `nac` (mlp_nac) or `nac2` (mlp_nac2), and `soc` is always fitted by mlp_e:
+Rules:
 
-| Profile | Roles trained or loaded | Method |
-| :--- | :--- | :--- |
-| `eg-soc_train` | energy (mlp_eg) + spin-orbit | mlp_eg |
-| `e-soc_train` | energy (mlp_e) + spin-orbit | mlp_e |
-| `nac2-soc_train` | couplings (mlp_nac2) + spin-orbit | mlp_nac2 |
-| `eg-nac2-soc_train` | all three roles | mlp_eg |
-| `soc` | spin-orbit only | mlp_e |
+- `e_type` and `eg_type` are alternatives; `g_type` and `eg_type` are alternatives. `e_type` and `g_type` may be enabled together, because energy and gradient then come from two separate networks.
+- Type 1 uses `mult_nn` (default 2) and broadcasts one set to every member.
+- Type 2 defines exactly two members from `role` and `role2`, and is mutually exclusive with `mult_nn`. Type 1 and type 2 roles cannot be mixed in one run.
+- The profile is derived internally from the enabled roles; there is no `profile` or `method` keyword. Serving loads only the roles its jobtype asks for (`energy gradient soc` loads the energy and soc roles; a gradient request with only `e_type` enabled is refused).
 
-The `method` keyword still names the primary model family, and the underscore profiles above remain available and are preferred when one already spells the same role set. For serving, the framework assembles the same role set from the jobtype tokens: `energy gradient soc` resolves to `eg-soc`, and `energy gradient nac soc` to `eg-nac-soc`. Composition through jobtype tokens uses mlp_nac for the coupling role; write a `nac2` role-set profile in the input when the couplings were trained with mlp_nac2.
+```yaml
+nn:
+  eg_type: 1
+  soc_type: 0
+  mult_nn: 2
+  modeldir: ./nn_surface
+  train_data: ./data.json
+  eg:  { depth: 3, nn_size: 100, epo: '300;200' }
+```
+
+A type-2 fit writes the two sets explicitly:
+
+```yaml
+nn:
+  eg_type: 2
+  eg:  { depth: 3, nn_size: 100, epo: 300 }
+  eg2: { depth: 3, nn_size: 80,  epo: 200 }
+```
 
 The keywords, default values, and short descriptions are listed below.
 
@@ -70,15 +64,18 @@ The keywords, default values, and short descriptions are listed below.
 | slurm_ntasks | 1 | Sets the number of tasks of the submitted training job. The skill starts no MPI ranks, so the value describes the allocation only. |
 | slurm_memory | 4000 | Sets the memory per node of the submitted training job in MB. |
 | slurm_command | '' | Sets the submission command of the batch script, for example sbatch or a site wrapper. An empty value uses the default. |
-| profile | mlp_eg_gradient | Selects family and capability. {method}_energy, _gradient, _nac and _soc serve properties, and {method}_train fits an ensemble. Twenty-five profiles… |
-| method | mlp_eg | Selects the network family: mlp_e for scalars, mlp_eg for energies with differentiated gradients, mlp_g2 for gradients computed directly, mlp_nac and… |
-| modeldir | '' | Sets the model root, the folder holding energy_grad, nac and soc. A training run writes the role folders inside it and a serving run reads one a… |
+| e_type | 0 | Enables the mlp_e energy network in folder `energy`: 0 off, 1 one set broadcast to mult_nn members, 2 two sets (e, e2). Alternative to eg_type; may coexist with g_type. |
+| eg_type | 0 | Enables the mlp_eg energy+gradient network in folder `energy_grad`: 0/1/2 (eg, eg2). Alternative to e_type and g_type. |
+| g_type | 0 | Enables the mlp_g2 gradient network in folder `grad`: 0/1/2 (g, g2). Alternative to eg_type; may coexist with e_type. |
+| soc_type | 0 | Enables the mlp_e spin-orbit network in folder `soc`: 0/1/2 (soc, soc2). |
+| nac_type | 0 | Enables the mlp_nac2 coupling network in folder `nac`: 0/1/2 (nac, nac2). |
+| modeldir | '' | Sets the model root, the folder holding energy/energy_grad/grad/nac/soc as enabled. A training run writes the role folders inside it and a serving run reads the ones its jobtype asks for. |
 | train_data | '' | Names the training file, which is read as Hartree energies with Hartree/Bohr gradients and couplings. A training profile needs exactly one of… |
 | train_dataset | {} | Carries the same training data inline as a mapping instead of by file name, which is what the framework writes when it expands a permutation map. It… |
 | pred_data | '' | Names a test set. A serving request that carries it is a test-set evaluation, one pass over the frames with an error table instead of one geometry… |
 | gl_seed | 1 | Sets the master random seed. Each ensemble member is seeded with this value plus its index, which is what makes a fit reproducible, because a child… |
 | train_mode | training | Selects whether the fit starts from scratch, training, or refits an existing folder, retraining. A hyperparameter written once is mirrored into the… |
-| mult_nn | 2 | Sets the ensemble size, which is also how many semicolon-separated member groups of a hyperparameter are read: one group serves every member, surplus… |
+| mult_nn | 2 | Sets the ensemble size of type-1 roles, which is also how many semicolon-separated member groups of a hyperparameter are read. Unset/0 means 2. Mutually exclusive with any type-2 role. |
 | nn_predict_mode | 0 | Selects the serving predictor. 0 returns the member mean, and k from 1 to mult_nn returns member k as the prediction while the other members go to… |
 | gpu | -1 | Lists one device index per ensemble member, separated by semicolons; a single value broadcasts to every member and -1 asks for no device. The index… |
 | eg | {} | Holds the hyperparameters of the energy ensemble in the per-member form of the container, for example depth 3 and nn_size 100;60. The vocabulary and… |
@@ -131,11 +128,17 @@ Full descriptions for all available keywords are summarized below.
 
 **slurm_command** - Sets the submission command of the batch script, for example sbatch or a site wrapper. An empty value uses the default.
 
-**profile** - Selects family and capability. {method}_energy, _gradient, _nac and _soc serve properties, and {method}_train fits an ensemble. Twenty-five profiles are declared, and a profile that does not belong to the method is refused.
+**e_type** - Enables the mlp_e energy-only network in folder `energy`. 0 turns the role off; 1 broadcasts one hyperparameter set from `e` to `mult_nn` members; 2 writes exactly two members from `e` and `e2`. It is an alternative to eg_type and may be enabled together with g_type.
 
-**method** - Selects the network family: mlp_e for scalars, mlp_eg for energies with differentiated gradients, mlp_g2 for gradients computed directly, mlp_nac and mlp_nac2 for couplings by a virtual potential or by propagation, and eg_nac or eg_nac2 for an energy ensemble together with a coupling ensemble.
+**eg_type** - Enables the mlp_eg energy+gradient network in folder `energy_grad`. Its values have the same 0/1/2 meaning, with `eg` and `eg2` as the two type-2 sets. It cannot be combined with e_type or g_type.
 
-**modeldir** - Sets the model root. The folder holds one subfolder per role, energy_grad, nac and soc, and each subfolder carries the hyper_v{i}.json, weights_v{i}.weights.h5, scaler_v{i}.json, fiterr_train_v{i}.npy and fiterr_valid_v{i}.npy files of every member. A training run writes those folders; a serving run reads them and refuses a folder without a valid-error file, because the parent writes freshly initialized weights before the fit starts. The folder is also what a scaler is read from when a test-set evaluation wants physical units.
+**g_type** - Enables the mlp_g2 gradient-only network in folder `grad`. 0/1/2 with `g` and `g2`; it cannot be combined with eg_type, but may be enabled together with e_type so energy and gradient come from separate networks.
+
+**soc_type** - Enables the mlp_e spin-orbit network in folder `soc`. 0/1/2 with `soc` and `soc2`.
+
+**nac_type** - Enables the mlp_nac2 coupling network in folder `nac`. 0/1/2 with `nac` and `nac2`. Couplings are trained per declared pair, so an arbitrary pair set is accepted.
+
+**modeldir** - Sets the model root. The folder holds one subfolder per enabled role (energy, energy_grad, grad, nac, soc), and each subfolder carries the hyper_v{i}.json, weights_v{i}.weights.h5, scaler_v{i}.json, fiterr_train_v{i}.npy and fiterr_valid_v{i}.npy files of every member. A training run writes those folders; a serving run reads them and refuses a folder without a valid-error file, because the parent writes freshly initialized weights before the fit starts. The folder is also what a scaler is read from when a test-set evaluation wants physical units.
 
 **train_data** - Names the training file for a training profile. The file is read as Hartree energies with Hartree/Bohr gradients and couplings, the convention the engine backends report; there is no unit keyword, and a file carrying a unit block for another scheme is refused at read time. The trainer converts the derivative onto the Angstrom axis the network is fed, so the one rule the pair has to satisfy is that the gradient is the derivative of the energy the same surface reports. Exactly one of train_data and train_dataset has to be set.
 
@@ -155,9 +158,9 @@ Full descriptions for all available keywords are summarized below.
 
 **eg** - Holds the hyperparameters of the energy ensemble, one block per member with semicolon as the member separator, for example depth 3 with nn_size 100;60 or loss_weights 1 1;1 10. The block is read when the run fits the energy family, and the container keeps one section for training and one for retraining. The vocabulary, the value shape and the broadcast rule belong to the hyperparameter schema: an unknown keyword is refused with the accepted list before a training folder is created, and a scalar broadcasts while an index table or a list needs one row per member.
 
-**nac** - Holds the hyperparameters of the coupling ensemble in the same per-member form. The coupling family has its own constraints: mlp_nac builds one output per electronic state and is therefore accepted only for a declaration of exactly nstate pairs, while a wider declared pair set needs mlp_nac2. The training file channel count has to equal the declared count, so this block and the framework coupling declaration are read together.
+**nac** - Holds the hyperparameters of the coupling ensemble in the same per-member form. The role is fitted by mlp_nac2, which trains one output per declared pair, so an arbitrary pair set is accepted. The training file channel count has to equal the declared count, so this block and the framework coupling declaration are read together.
 
-**soc** - Holds the hyperparameters of the spin-orbit ensemble, in the same per-member form. The role is fitted by the energy family with the derivative head off, because a spin-orbit matrix element is a scalar that depends on geometry rather than a derivative of anything, and it is reported in cm-1 with no gradient channel. A soc jobtype token resolves to the mlp_e_soc profile, and a dynamics run that needs all three roles asks for the composite eg_nac_soc profile.
+**soc** - Holds the hyperparameters of the spin-orbit ensemble, in the same per-member form. The role is fitted by the energy family with the derivative head off, because a spin-orbit matrix element is a scalar that depends on geometry rather than a derivative of anything, and it is reported in cm-1 with no gradient channel. A soc jobtype token loads this role; a dynamics run that needs energy, gradient, coupling and spin-orbit enables e/eg, g and soc together.
 
 **nstate** - Sets the number of electronic states, which is the channel count of the energy ensemble and the ladder the couplings are declared over. The value must be at least 1.
 
@@ -193,9 +196,9 @@ Full descriptions for all available keywords are summarized below.
 
 ## Role hyperparameters
 
-The three role blocks `eg`, `nac` and `soc` share one vocabulary: the container's keyword names, with one value per ensemble member using `;` in the classic input and the outer list in YAML. A keyword written once is mirrored into the container's retraining section as well, because `train_mode` decides which of the two the fit reads.
+The role blocks `e`, `eg`, `g`, `nac` and `soc` share one vocabulary: the container's keyword names, with one value per ensemble member using `;` in the classic input and the outer list in YAML. A type-2 role adds its second member's set in the matching `e2`/`eg2`/`g2`/`nac2`/`soc2` block. A keyword written once is mirrored into the container's retraining section as well, because `train_mode` decides which of the two the fit reads.
 
-The defaults below are the `mlp_eg` family used by the shipped training example; `mlp_e`, `mlp_g2`, `mlp_nac` and `mlp_nac2` carry their own dictionaries with the same vocabulary.
+The defaults below are the `mlp_eg` family used by the shipped training example (`eg_type`); `mlp_e` (`e_type`, `soc_type`), `mlp_g2` (`g_type`) and `mlp_nac2` (`nac_type`) carry their own dictionaries with the same vocabulary.
 
 | Group | Keyword | Default | Meaning |
 | :--- | :--- | :--- | :--- |

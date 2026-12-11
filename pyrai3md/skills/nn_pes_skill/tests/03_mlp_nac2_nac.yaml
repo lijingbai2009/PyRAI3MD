@@ -5,6 +5,7 @@ name: nn_pes_nac_test
 # error rather than a zero-filled row.
 
 input:
+  jobtype: nac
   atoms: [C, C, C, C]
   coordinates:
     - [-0.3579162, -0.1195850, -0.6005637]
@@ -22,8 +23,7 @@ input:
   # molcas_skill's cases use); the 1-based form belongs to the classic text.
   coupling: [[0, 1], [0, 2], [1, 2]]
   nac_pair_map: [[0, 1], [0, 2], [1, 2]]
-  profile: mlp_nac2_nac
-  method: mlp_nac2
+  nac_type: 1
   execution_mode: local
   scratch_path: ./tmp
   # Named here rather than derived: the flat config the skill entry point

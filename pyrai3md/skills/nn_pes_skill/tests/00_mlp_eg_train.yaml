@@ -15,6 +15,7 @@ name: nn_pes_eg_train_test
 # tests/test_train_predict.py, which fits and serves in one process.
 
 input:
+  jobtype: train
   atoms: [C, C, C, C, C, C, H, H, H, H, H, H, C, H, C, C, O, H]
   coordinates:
     - [-2.9083132, 7.8411096, -0.0702194]
@@ -39,8 +40,7 @@ input:
   multiplicity: 1
   nstate: 2
   state_spin: [0, 0]
-  profile: mlp_eg_train
-  method: mlp_eg
+  eg_type: 1
   execution_mode: local
   scratch_path: ./tmp
   # Named here rather than derived: the flat config the skill entry point

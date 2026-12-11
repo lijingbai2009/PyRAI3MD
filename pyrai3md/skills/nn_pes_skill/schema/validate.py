@@ -27,11 +27,12 @@ import os
 from .config import SkillConfig, Calculation, Environment
 from .hyper import (HYPER_KEYWORDS, broadcast, check_value, member_groups,
                     member_list, parse_value)
-from .method import (METHODS, ROLE_SECTIONS, profile_ensembles,
+from .method import (METHODS, ROLE_BLOCKS, ROLE_ORDER, ROLE_SECTIONS,
+                     TYPE_FIELDS, derive_profile, profile_ensembles,
                      profile_info)
 
 
-def check_hyper_section(data, section):
+def check_hyper_section(data, section, members=None):
     """Check one role section's keywords against the member axis.
 
     Parameters
@@ -40,6 +41,9 @@ def check_hyper_section(data, section):
         Flat config dict.
     section : str
         Role section name ('eg' or 'nac').
+    members : int, optional
+        Member count of this section; defaults to ``data['mult_nn']``.
+        A type-2 role passes 1 because each block is one member's set.
 
     Raises
     ------
@@ -57,7 +61,7 @@ def check_hyper_section(data, section):
         raise ValueError(
             f"unknown hyperparameter in &{section}: {', '.join(unknown)}; "
             f"available: {', '.join(sorted(HYPER_KEYWORDS))}")
-    members = data['mult_nn']
+    members = int(data['mult_nn'] if members is None else members)
     for keyword, raw in values.items():
         kind = HYPER_KEYWORDS[keyword][0]
         groups = [parse_value(group, kind)
@@ -97,26 +101,103 @@ def validate(config: SkillConfig) -> SkillConfig:
     })
 
 
-def validate_method(data: dict) -> dict:
-    # Verify that the profile-specific requirements are met
-    profile = data['profile'].lower()
-    method = data['method'].lower()
+def _has_role_types(data):
+    """Whether the selectors are in play (any nonzero or malformed value)."""
+    for token in ROLE_ORDER:
+        raw = data.get(TYPE_FIELDS[token], 0)
+        if raw in (None, '', 0, '0'):
+            continue
+        return True
+    return False
 
+
+def _validate_selector_input(data):
+    """Validate the role selectors, their blocks, and derive the profile."""
+    if str(data.get('method') or '').strip():
+        raise ValueError(
+            "`method` is retired; write the role selectors instead: "
+            "e_type, eg_type, g_type, soc_type, nac_type (0/1/2)")
+    info = derive_profile(
+        data, str(data.get('jobtype') or ''),
+        str(data.get('driver') or 'main'))
+    types = info['types']
+    for token in ROLE_ORDER:
+        section, section2 = token, token + '2'
+        block = data.get(section) or {}
+        block2 = data.get(section2) or {}
+        level = types[token]
+        if level == 0:
+            if block or block2:
+                raise ValueError(
+                    "&%s is set but %s is 0; turn the role on or remove "
+                    "the block" % (section, TYPE_FIELDS[token]))
+            continue
+        if level == 1:
+            if block2:
+                raise ValueError(
+                    "&%s needs %s 2; with type 1 write one set in &%s"
+                    % (section2, TYPE_FIELDS[token], section))
+            if info['training'] and not block:
+                raise ValueError(
+                    "%s is 1 but &%s is empty; a training role needs its "
+                    "hyperparameters" % (TYPE_FIELDS[token], section))
+            if block:
+                check_hyper_section(data, section, members=info['members'])
+            continue
+        if info['training'] and (not block or not block2):
+            raise ValueError(
+                "%s is 2: write both &%s and &%s for the two members"
+                % (TYPE_FIELDS[token], section, section2))
+        if block:
+            check_hyper_section(data, section, members=1)
+        if block2:
+            check_hyper_section(data, section2, members=1)
+    return info['profile'], info['members']
+
+
+def _validate_legacy_input(data):
+    """Validate the pre-selector method/profile surface."""
+    profile = str(data.get('profile') or '').lower()
+    method = str(data.get('method') or '').lower()
+    if not profile and not method:
+        stray = [name for name in ROLE_BLOCKS if data.get(name)]
+        if stray:
+            raise ValueError(
+                "&%s is set but its role selector is 0; turn the role on "
+                "or remove the block" % stray[0])
+        raise ValueError(
+            "no role is enabled; set at least one of e_type, eg_type, "
+            "g_type, soc_type, nac_type to 1 or 2")
+    if not profile and method:
+        from .method import resolve_profile
+        profile = resolve_profile(
+            method, str(data.get('jobtype') or ''),
+            str(data.get('driver') or 'main'))
     info = profile_info(profile)
     if info is None:
         raise ValueError(
             f"Unsupported profile: {profile}; name a declared profile or "
             "a role set such as eg-soc_train")
-
     expected_method = info['method']
-    if method != expected_method:
+    if method and method != expected_method:
         raise ValueError(
             f"Profile '{profile}' requires method '{expected_method}', "
             f"but got '{method}'")
-
-    if method not in METHODS:
+    if method and method not in METHODS:
         raise ValueError(
             f"Unsupported method: {method}; available: {sorted(METHODS)}")
+    members = int(data.get('mult_nn') or 0) or 2
+    return profile, members
+
+
+def validate_method(data: dict) -> dict:
+    selectors = _has_role_types(data)
+    if selectors:
+        profile, members = _validate_selector_input(data)
+    else:
+        profile, members = _validate_legacy_input(data)
+    data['profile'] = profile
+    data['mult_nn'] = members
 
     # A periodic run cannot be served: the geometric features and the
     # index weights were built and measured for molecules only.
@@ -125,17 +206,17 @@ def validate_method(data: dict) -> dict:
             "nn_pes is a molecular backend and does not support periodic "
             "boundaries; disable pbc or use a periodic skill.")
 
-    if data['mult_nn'] < 1:
+    if members < 1:
         raise ValueError("mult_nn must be at least 1.")
     mode = int(data.get('nn_predict_mode', 0) or 0)
     if mode < 0:
         raise ValueError(
             "nn_predict_mode must be >= 0 (0 = member mean), got %d" % mode)
-    if mode > data['mult_nn']:
+    if mode > members:
         raise ValueError(
             "nn_predict_mode=%d names a member outside the %d-member "
-            "ensemble" % (mode, data['mult_nn']))
-    if mode > 0 and data['mult_nn'] < 2:
+            "ensemble" % (mode, members))
+    if mode > 0 and members < 2:
         raise ValueError(
             "nn_predict_mode>0 needs at least 2 ensemble members to "
             "provide a comparison model")
@@ -169,13 +250,15 @@ def validate_method(data: dict) -> dict:
             raise ValueError(
                 f"Profile '{profile}' needs modeldir: a training run "
                 "writes one folder per ensemble inside it")
-        # Read the role sections the way the trainer will, so a value the
-        # container would reject is reported before any folder is made.
-        for folder, _model_type in profile_ensembles(profile):
-            check_hyper_section(data, ROLE_SECTIONS[folder])
+        if not selectors:
+            # The selector path already read its blocks; the legacy
+            # surface reads the sections its profile names.
+            for folder, _model_type in profile_ensembles(profile):
+                check_hyper_section(
+                    data, ROLE_SECTIONS[folder], members=members)
 
         # A device index per member; -1 asks for no device at all.
-        for device in member_list(data['gpu'], data['mult_nn'], 'gpu'):
+        for device in member_list(data['gpu'], members, 'gpu'):
             if int(device) < -1:
                 raise ValueError(
                     f"gpu must be a device index or -1, got {device!r}")
@@ -186,8 +269,6 @@ def validate_method(data: dict) -> dict:
                 f"Profile '{profile}' needs modeldir pointing at a "
                 "trained model folder")
 
-    data['profile'] = profile
-    data['method'] = method
     return data
 
 

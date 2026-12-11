@@ -243,9 +243,9 @@ class TestNnCaseOrdering(unittest.TestCase):
             config=normalize_fw(build_framework(raw)), raw_config=raw) or {}
         flat = _build_skill_flat_and_submodels('nn_pes_skill', merged,
                                                driver='main')
-        # The family's serving profile, and not the training profile the
-        # folder was written with.
-        self.assertEqual(flat.get('profile'), 'mlp_eg_gradient')
+        # The selector's serving profile, and not the training profile
+        # the folder was written with.
+        self.assertEqual(flat.get('profile'), 'eg')
 
 
 class TestInlineChargeStaging(unittest.TestCase):

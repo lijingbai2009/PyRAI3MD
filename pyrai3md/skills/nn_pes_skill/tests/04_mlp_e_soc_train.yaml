@@ -5,6 +5,7 @@ name: nn_pes_soc_train_test
 # that serves it.
 
 input:
+  jobtype: train
   atoms: [C, C, C, C]
   coordinates:
     - [-2.9083132, 7.8411096, -0.0702194]
@@ -23,8 +24,7 @@ input:
   coupling: [[0, 1], [0, 2], [1, 2]]
   nac_pair_map: [[0, 1]]
   soc_pair_map: [[0, 2], [1, 2]]
-  profile: mlp_e_soc_train
-  method: mlp_e
+  soc_type: 1
   execution_mode: local
   scratch_path: ./tmp
   # Named here rather than derived: the flat config the skill entry point

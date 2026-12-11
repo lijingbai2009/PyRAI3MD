@@ -100,13 +100,26 @@ class NNPESBackend:
             if isinstance(config, str):
                 raw_config = read_json(config)
 
-        # Derive profile from method + jobtype if not explicitly set
+        # Derive profile from the role selectors, or from the legacy
+        # method + jobtype pair when no selector is set.
         if isinstance(raw_config, dict) and not raw_config.get('profile'):
-            method = raw_config.get('method', '')
-            jobtype = raw_config.get('jobtype', 'energy')
-            if method:
+            from .schema.method import ROLE_ORDER, TYPE_FIELDS, derive_profile
+            selectors = any(
+                raw_config.get(TYPE_FIELDS[token], 0) not in (None, '', 0, '0')
+                for token in ROLE_ORDER)
+            if selectors:
+                info = derive_profile(
+                    raw_config, str(raw_config.get('jobtype') or 'energy'),
+                    str(raw_config.get('driver') or 'main'))
                 raw_config = dict(raw_config)
-                raw_config['profile'] = resolve_profile(method, jobtype)
+                raw_config['profile'] = info['profile']
+                raw_config['mult_nn'] = info['members']
+            else:
+                method = raw_config.get('method', '')
+                jobtype = raw_config.get('jobtype', 'energy')
+                if method:
+                    raw_config = dict(raw_config)
+                    raw_config['profile'] = resolve_profile(method, jobtype)
 
         # Run the skill schema pipeline (build -> normalize -> validate)
         # in both modes. The result is a nested SkillConfig held as

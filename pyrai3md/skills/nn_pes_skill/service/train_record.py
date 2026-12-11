@@ -39,13 +39,19 @@ import os
 
 import numpy as np
 
-from ..schema.method import ROLE_ENERGY, ROLE_NAC, ROLE_SOC
+from ..schema.method import ROLE_E, ROLE_ENERGY, ROLE_G, ROLE_NAC, ROLE_SOC
 from ..schema.reference import (HARTREE_TO_EV, METRIC_ENERGY_UNIT,
                                 METRIC_GRADIENT_UNIT, METRIC_SOC_UNIT)
 
 # Which channels one model type reports, in the order the fit stores them,
 # with the factor from the fit's physical unit to the printed one.
 CHANNEL_TABLE = {
+    ROLE_E: {
+        'mlp_e': (('energy', HARTREE_TO_EV),),
+    },
+    ROLE_G: {
+        'mlp_g2': (('gradient', HARTREE_TO_EV),),
+    },
     ROLE_ENERGY: {
         'mlp_e': (('energy', HARTREE_TO_EV),),
         'mlp_eg': (('energy', HARTREE_TO_EV),
@@ -187,7 +193,7 @@ def path_role(path):
         otherwise.
     """
     name = os.path.basename(os.path.normpath(path))
-    if name in (ROLE_ENERGY, ROLE_NAC, ROLE_SOC):
+    if name in (ROLE_E, ROLE_ENERGY, ROLE_G, ROLE_NAC, ROLE_SOC):
         return name
     return None
 

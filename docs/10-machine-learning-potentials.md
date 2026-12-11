@@ -45,17 +45,19 @@ Labels come from finished calculations. A jobtype read run starts no engine: it 
 
 ## 10.2. Training
 
-A training run is one call of the nn_pes skill under a profile ending in _train: the skill writes the data and hyperparameters, runs one fit per member, waits and reads the result back. The framework makes the call once and states whether the record arrived; no geometry is evaluated, so the log carries a training report only.
+A training run is one call of the nn_pes skill with at least one role selector enabled: the skill writes the data and hyperparameters, runs one fit per member, waits and reads the result back. The internal training profile is derived from the selectors; no geometry is evaluated, so the log carries a training report only.
 
-modeldir names the durable folder; one subfolder per role lands inside it, and each role reads its hyperparameters from a section named after the network family.
+modeldir names the durable folder; one subfolder per enabled role lands inside it, and each role reads its hyperparameters from a block named after it.
 
-| Role | Folder under modeldir | Hyperparameter section |
-| :--- | :--- | :--- |
-| energy and gradient | energy_grad | eg |
-| nonadiabatic couplings | nac | nac |
-| spin-orbit couplings | soc | soc |
+| Role selector | Folder under modeldir | Hyperparameter block | Network |
+| :--- | :--- | :--- | :--- |
+| e_type | energy | e / e2 | mlp_e energy |
+| eg_type | energy_grad | eg / eg2 | mlp_eg energy+gradient |
+| g_type | grad | g / g2 | mlp_g2 gradient |
+| nac_type | nac | nac / nac2 | mlp_nac2 couplings |
+| soc_type | soc | soc / soc2 | mlp_e spin-orbit |
 
-mult_nn is the ensemble size and the axis every hyperparameter is written against: one value for the ensemble or one per member, semicolon in the classic text and outer list in YAML, and fewer groups than members is refused. gl_seed seeds the fit, each member receiving gl_seed plus its index, because a child inherits no random state.
+Each selector is 0 (off), 1 (one set broadcast to mult_nn members) or 2 (exactly two members with the role and role2 blocks). mult_nn is the type-1 ensemble size and the axis every hyperparameter is written against: one value for the ensemble or one per member, semicolon in the classic text and outer list in YAML, and fewer groups than members is refused. gl_seed seeds the fit, each member receiving gl_seed plus its index, because a child inherits no random state.
 
 train_mode selects the section the fit reads: training fits a new folder, retraining continues from the weights on disk and cannot change the architecture. A member folder holds hyper_v&lt;i&gt;.json, scaler_v&lt;i&gt;.json, weights_v&lt;i&gt;.weights.h5, the fiterr arrays, fitlog_&lt;i&gt;.txt and fit_stats/.
 

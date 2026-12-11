@@ -341,7 +341,7 @@ adaptive:
   analyze_gap: s0s1
  
 nn:
-  method: mlp_eg
+  eg_type: 1
   modeldir: ./nn_ethylene_init
   train_data: ./egs_ethylene_gate_100.json
   mult_nn: 2

@@ -29,8 +29,13 @@ from pydantic import BaseModel, Field, model_validator
 DEFAULT = {
     'execution_mode': 'local',
     'project': 'NNPES',
-    'profile': 'mlp_eg_gradient',
-    'method': 'mlp_eg',
+    # Internal, derived from the role selectors below; never written by a
+    # user (the framework merge rejects that).
+    'profile': '',
+    # Request context needed to derive the profile from the selectors.
+    # The framework forwards both into the skill config.
+    'jobtype': '',
+    'driver': 'main',
     # Shared machine-learning settings, named as the original project named
     # them. One folder per role lives inside modeldir, named after the role:
     # 'energy_grad' and 'nac'. A training file carries Hartree energies and
@@ -71,9 +76,19 @@ DEFAULT = {
     # is what a run that needs a reproducible batch sequence asks for.
     # It does not touch the order the frames are staged in.
     'shuffle': True,
-    # Ensemble size. This is what decides how many member groups of a
-    # hyperparameter are read: fewer broadcast, surplus are ignored.
-    'mult_nn': 2,
+    # Ensemble size for a type-1 role. 0 means "not stated": normalize
+    # turns it into 2. A type-2 role carries exactly two hyperparameter
+    # sets and refuses this keyword.
+    'mult_nn': 0,
+    # Role selectors: 0 off, 1 one hyperparameter set broadcast to
+    # mult_nn members, 2 exactly two sets written as role and role2.
+    # e selects mlp_e into 'energy', eg mlp_eg into 'energy_grad', g
+    # mlp_g2 into 'grad', soc mlp_e into 'soc', nac mlp_nac2 into 'nac'.
+    'e_type': 0,
+    'eg_type': 0,
+    'g_type': 0,
+    'soc_type': 0,
+    'nac_type': 0,
     # Serving predictor selection: 0 returns the member mean; k>0 (1-based)
     # returns member k as the prediction and writes the other members to the
     # alternative_* channels for the adaptive analysis layer.
@@ -86,9 +101,16 @@ DEFAULT = {
     # Role sections carry the per-member hyperparameters of one network
     # family; schema/hyper.py owns their vocabulary. The section a profile
     # trains is named after the ensemble it fits: 'eg', 'nac', 'soc'.
+    'e': {},
+    'e2': {},
     'eg': {},
+    'eg2': {},
+    'g': {},
+    'g2': {},
     'nac': {},
+    'nac2': {},
     'soc': {},
+    'soc2': {},
     'target_states': [0, 1],
     'target_nac_pair': [[]],
     'target_soc_pair': [[]],
@@ -186,7 +208,11 @@ class Calculation(BaseModel):
     # calculation settings
     project: str = DEFAULT['project']
     profile: str = DEFAULT['profile']
-    method: str = DEFAULT['method']
+    # Transitional legacy field: a user family name is refused once the
+    # selector surface is enforced.
+    method: str = ''
+    jobtype: str = DEFAULT['jobtype']
+    driver: str = DEFAULT['driver']
 
     modeldir: str = DEFAULT['modeldir']
     train_data: str = DEFAULT['train_data']
@@ -199,6 +225,11 @@ class Calculation(BaseModel):
     # prediction only; the serving path never reads it).
     predict_std: int = DEFAULT['predict_std']
     mult_nn: int = DEFAULT['mult_nn']
+    e_type: int = DEFAULT['e_type']
+    eg_type: int = DEFAULT['eg_type']
+    g_type: int = DEFAULT['g_type']
+    soc_type: int = DEFAULT['soc_type']
+    nac_type: int = DEFAULT['nac_type']
     nn_predict_mode: int = DEFAULT['nn_predict_mode']
     # Device indices of the training subprocesses, one per ensemble
     # member. The ';' grouping is the member axis, as in the hyper roles.
@@ -206,9 +237,16 @@ class Calculation(BaseModel):
     # Role sections carry per-member hyperparameters. They stay raw
     # dicts here: schema/hyper.py owns their vocabulary, value shapes and
     # the member broadcasting rule.
+    e: dict = Field(default_factory=dict)
+    e2: dict = Field(default_factory=dict)
     eg: dict = Field(default_factory=dict)
+    eg2: dict = Field(default_factory=dict)
+    g: dict = Field(default_factory=dict)
+    g2: dict = Field(default_factory=dict)
     nac: dict = Field(default_factory=dict)
+    nac2: dict = Field(default_factory=dict)
     soc: dict = Field(default_factory=dict)
+    soc2: dict = Field(default_factory=dict)
 
     target_states: List[int] = DEFAULT['target_states']           # (ntarget,)
     target_nac_pair: List[List[int]] = DEFAULT['target_nac_pair']  # (nnac, 2)

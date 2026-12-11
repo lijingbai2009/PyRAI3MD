@@ -28,7 +28,7 @@ control:
   theory: [nn]
 
 nn:
-  method: mlp_eg
+  eg_type: 1
   execution_mode: local
   scratch_path: ./scratch
   nn_project: NN_EG

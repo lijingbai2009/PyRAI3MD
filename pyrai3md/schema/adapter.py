@@ -2698,13 +2698,28 @@ def _merge_one_skill_config(maestro, skill_name, config=None, raw_config=None):
         # section under its short name, then under the full package name.
         # One ordered list, so the order is the code and a new dialect
         # joins by appending to it.
+        retired = skill_info.get('retired_inputs') or {}
         for name, mapping in (
                 ('skills.%s' % skill_name, user_skill_config),
                 ('skill_sections.%s' % short_name, skill_section_sectioned),
                 (short_name, skill_section),
                 (skill_name, skill_section_full)):
-            if mapping:
-                merged = deep_merge(merged, mapping)
+            if not mapping:
+                continue
+            for key, hint in retired.items():
+                value = mapping.get(key)
+                if value not in (None, '', [], {}):
+                    raise ValueError(
+                        "skill '%s': `%s` is retired; %s"
+                        % (skill_name, key, hint))
+            merged = deep_merge(merged, mapping)
+        if raw_config.get('skill_name') == skill_name:
+            for key, hint in retired.items():
+                value = raw_config.get(key)
+                if value not in (None, '', [], {}):
+                    raise ValueError(
+                        "skill '%s': `%s` is retired; %s"
+                        % (skill_name, key, hint))
 
         # Source 3: a skill may declare extra input sections beside its
         # own block in its manifest. Each is folded in under its own key,

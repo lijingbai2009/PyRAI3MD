@@ -32,27 +32,32 @@ which was already reserved for machine-learned potentials
 - Molecular systems only. `supports_pbc` is false and a periodic request
   is rejected by the skill validation.
 
-## Methods and profiles
+## Role selectors
 
-`method` selects the network family; `profile` is `{method}_{capability}`,
-and a profile that fits rather than serves ends in `_train`. Twenty-five
-profiles are declared. A training run of a role the method name does not
-carry spells both, so `mlp_e_soc_train` means "the energy family, fitted into
-the spin-orbit folder"; the role decides the channel count and the family
-decides the shape.
+Five selectors name the networks a run trains or loads. Each value is 0
+(off), 1 (one hyperparameter set broadcast to `mult_nn` members) or 2
+(exactly two sets in the role and role2 blocks). The profile is derived
+internally; `method` and `profile` are not input keywords.
 
-| method | what the network holds | profiles |
-|---|---|---|
-| `mlp_e` | scalars: energies, or spin-orbit values per pair | `_energy`, `_soc`, `_soc_train`, `_train` |
-| `mlp_eg` | energies with gradients by differentiation | `_energy`, `_gradient`, `_train` |
-| `mlp_g2` | gradients directly | `_gradient`, `_train` |
-| `mlp_nac` | couplings from a virtual-potential diagonal | `_nac`, `_train` |
-| `mlp_nac2` | couplings by propagated derivative | `_nac`, `_train` |
-| `eg_nac`, `eg_nac2` | energy ensemble plus coupling ensemble, and a spin-orbit one on request | `_energy`, `_gradient`, `_nac`, `_soc`, `_soc_train`, `_train` |
+| selector | folder | network | type-2 blocks |
+|---|---|---|---|
+| `e_type` | `energy` | `mlp_e` energy | `e`, `e2` |
+| `eg_type` | `energy_grad` | `mlp_eg` energy+gradient | `eg`, `eg2` |
+| `g_type` | `grad` | `mlp_g2` gradient | `g`, `g2` |
+| `soc_type` | `soc` | `mlp_e` spin-orbit scalars | `soc`, `soc2` |
+| `nac_type` | `nac` | `mlp_nac2` couplings | `nac`, `nac2` |
+
+`e_type` and `eg_type` are alternatives; `g_type` and `eg_type` are
+alternatives; `e_type` and `g_type` may be enabled together, because the
+energy and gradient then come from separate networks. Type 1 uses
+`mult_nn` (default 2); type 2 is mutually exclusive with `mult_nn`, and the
+two forms cannot be mixed in one run. Serving loads only the roles the
+jobtype asks for, and a requested channel with no enabled producer is
+refused.
 
 A dynamics run under `control.driver = main` asks jobtype `md`, which
-resolves to the composite `_nac` profile: one call returns energies,
-gradients and couplings, reading both ensembles from one model folder.
+requires an energy producer, a gradient producer and the coupling role in
+one call.
 
 ## Unit contract
 
@@ -91,12 +96,11 @@ Measured on a trained ensemble, not assumed:
 
 ## Training
 
-`jobtype: train` (or `profile: mlp_eg_train` and friends) drives a
+`jobtype: train` with at least one enabled role selector drives a
 single-shot training run. The framework routes it exactly like any other
-skill jobtype: one calculator call, and the skill decides from the request
-what to do. A request with no profile is resolved by the skill, and the
-resolution does not depend on `control.driver`, because a training run
-propagates nothing.
+skill jobtype: one calculator call, and the skill derives the training
+profile from the selectors. The resolution does not depend on
+`control.driver`, because a training run propagates nothing.
 The order of operations is fixed and must not be reordered:
 
 1. Write hyperparameters and pickled data for each ensemble.
@@ -156,9 +160,9 @@ because it observed no geometry.
 The ensembles are loaded once, at backend initialization. Each dynamics
 step then runs one compiled forward pass per member and reads nothing
 from disk. A `jobtype: prediction` (alias `predict`) request is the same
-warm start with no property token attached: it resolves to the channel the
-family was fitted for, `mlp_eg` to `mlp_eg_gradient`, `mlp_e` to
-`mlp_e_energy`, a coupling family to its `_nac` profile.
+warm start with no property token attached: it serves the channels of the
+roles the selectors enabled (`eg_type` energy+gradient, `e_type` energy,
+`g_type` gradient, `nac_type` couplings, `soc_type` spin-orbit).
 
 Measured on a CPU-only test environment, an 18-atom two-state ensemble with `mult_nn = 2`:
 
@@ -181,16 +185,19 @@ different kind of number:
 
 | folder | hyperparameter block | network family | channels | unit |
 |---|---|---|---|---|
-| `energy_grad` | `&eg` | `mlp_e`, `mlp_eg`, `mlp_g2` | one per electronic state | Hartree, Hartree/Bohr |
-| `nac` | `&nac` | `mlp_nac`, `mlp_nac2` | one per declared coupling pair | Hartree/Bohr |
-| `soc` | `&soc` | `mlp_e` | one per declared spin-orbit pair | cm-1 |
+| `energy` | `&e` / `&e2` | `mlp_e` | one per electronic state | Hartree |
+| `energy_grad` | `&eg` / `&eg2` | `mlp_eg` | one per electronic state | Hartree, Hartree/Bohr |
+| `grad` | `&g` / `&g2` | `mlp_g2` | one per electronic state | Hartree/Bohr |
+| `nac` | `&nac` / `&nac2` | `mlp_nac2` | one per declared coupling pair | Hartree/Bohr |
+| `soc` | `&soc` / `&soc2` | `mlp_e` | one per declared spin-orbit pair | cm-1 |
 
 A spin-orbit value is a scalar that depends on geometry rather than a
 derivative of anything, so the request is answered by the energy family with
 its derivative head off (`energy_only`) and one output per pair: `soc`
 arrives as `(npair, 1)` in cm-1 and never carries a gradient channel with it.
-A `soc` jobtype token resolves to `mlp_e_soc`, and a dynamics run that needs
-all three asks the composite `eg_nac_soc`.
+A `soc` jobtype token loads the `soc_type` role, and a dynamics run that
+needs energy, gradient, coupling and spin-orbit enables the matching
+selectors together.
 
 ## Coupling channels
 
@@ -232,9 +239,9 @@ silently missing coupling changes a surface hopping trajectory.
 All ML methods share one block, `&nn`: where the models live, where the
 data comes from, whether the run fits or refits, the ensemble size, and the
 device of each training process. Units are not in it, because they are not a
-choice (see the unit contract above). Each ensemble then gets its own block of
-hyperparameters, `&eg`, `&nac` and `&soc`, named as the original project
-named them, and the keywords inside keep their original spelling.
+choice (see the unit contract above). Each role then gets its own block of
+hyperparameters (`&e`, `&eg`, `&g`, `&nac`, `&soc`, plus the `*2` partner
+for a type-2 role); the keywords inside keep their original spelling.
 
 The two members of an ensemble take their parameters from **one** block.
 The separator between them is `;`, and the member axis is always the

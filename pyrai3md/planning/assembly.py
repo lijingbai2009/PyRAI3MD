@@ -1498,6 +1498,13 @@ def _build_skill_flat_and_submodels(dir_name, merged, driver='main'):
     except (ImportError, AttributeError):
         pass
 
+    # Step 1b: A selector-based skill derives its profile and member
+    # count here, before the legacy method-based resolution below.
+    if skill_query is not None:
+        prepare = getattr(skill_query, 'prepare_skill_config', None)
+        if callable(prepare):
+            merged = prepare(merged, driver)
+
     # Step 2: Resolve profile via query (method now available from defaults)
     method = str(merged.get('method', ''))
     user_profile = str(merged.get('profile', '') or '')

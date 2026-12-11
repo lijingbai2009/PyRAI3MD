@@ -442,7 +442,9 @@ def match_labels(dataset):
 
 def _declared_channels(config, folder):
     """Return the channel count the config declares for one role."""
-    return {'energy_grad': config.system.nstate,
+    return {'energy': config.system.nstate,
+            'energy_grad': config.system.nstate,
+            'grad': config.system.nstate,
             'nac': config.system.nnac,
             'soc': config.system.nsoc}[folder]
 

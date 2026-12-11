@@ -54,9 +54,21 @@ roles:
 # framework folds each one into the skill config under the same key and
 # knows nothing about their contents; schema/hyper.py owns that vocabulary.
 subsections:
+- e
+- e2
 - eg
+- eg2
+- g
+- g2
 - nac
+- nac2
 - soc
+- soc2
+# User keywords retired by the role-selector surface. The framework
+# refuses them where the user's own skill section is read.
+retired_inputs:
+  method: "write e_type, eg_type, g_type, soc_type, nac_type (0/1/2) instead"
+  profile: "the profile is derived from the role selectors; remove it"
 capabilities:
 - energy
 - gradient
@@ -194,6 +206,8 @@ profiles:
 # belongs to, and the short alias a headed table prints. A folder with
 # no alias prints its own name.
 scan_role_aliases:
+  energy: e
   energy_grad: eg
+  grad: g
   nac: n
   soc: s

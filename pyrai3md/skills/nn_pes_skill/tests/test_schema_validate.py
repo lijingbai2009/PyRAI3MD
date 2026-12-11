@@ -168,9 +168,9 @@ class TestProfileValidation(unittest.TestCase):
         with self.assertRaises(ValueError):
             config(eg={'epo': '30;20'}, **three)
 
-    def test_ensemble_size_must_be_positive(self):
-        with self.assertRaises(ValueError):
-            config(mult_nn=0)
+    def test_unset_mult_nn_defaults_to_two(self):
+        # 0 means "not stated": a type-1 role uses two members.
+        self.assertEqual(config(mult_nn=0).calculation.mult_nn, 2)
 
 
 class TestEnvironment(unittest.TestCase):

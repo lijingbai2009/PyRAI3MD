@@ -17,8 +17,9 @@ The molecular section is the part that changed least. The atomic symbols, coordi
 | jobtype train, adaptive, md | unchanged | The three workflow tokens keep their spelling and their meaning. |
 | jobtype hop | refused | Surface hopping is md with sfhp set to fssh, gsh or lzsh and the nactype keyword beside it. There is no separate hop jobtype. |
 | jobtype scan | refused | There is no scan jobtype and no scan section in 3.0.0; the Scan class is a registered placeholder. A reaction path is written as an optimize run with the path family, and a hyperparameter scan is the search jobtype. |
-| NN, MLP, E2N2, SCHNET sections | nn_pes section | One skill section replaces the per-architecture sections. profile selects the computation chain and method selects the architecture inside it. |
-| EG, NAC, SOC hyperparameter sections | nn_pes role blocks | The eg, nac and soc blocks of the nn_pes section carry the architecture and training settings for the energy-and-gradient, coupling, and spin-orbit roles. |
+| NN, MLP, E2N2, SCHNET sections | nn_pes section | One skill section replaces the per-architecture sections. The role selectors below choose the networks; method and profile are retired. |
+| EG, NAC, SOC hyperparameter sections | nn_pes role blocks | The e, eg, g, nac and soc blocks carry the architecture and training settings of each role; a type-2 role adds its second member's set in e2, eg2, g2, nac2 or soc2. |
+| nn_eg_type / nn_nac_type / nn_soc_type (0/1/2) | eg_type, nac_type, soc_type, e_type, g_type | 0 turns a role off, 1 broadcasts one set to mult_nn members, 2 carries exactly two sets in the role and role2 blocks. |
 | MOLCAS, ORCA, BAGEL, XTB sections | skill sections | Each keeps its own name as a skill section and gains execution_mode and profile. The section is read only when the skill is in the theory or reference queue. |
 | use_hpc | multitask and remotetask | use_hpc 0 is multitask without remotetask; use_hpc 1 is both. The two switches answer the two questions separately, which is what lets a run fan out on one host without a scheduler. |
 | ml_ncpu | multipool | The pool size of the workflow section that fans out. It is a per-section keyword now, so the md fan-out and the reference fan-out can differ. |

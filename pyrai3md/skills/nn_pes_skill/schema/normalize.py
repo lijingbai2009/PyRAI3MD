@@ -25,6 +25,11 @@ count and multiplicity verification does not apply here.
 from .config import SkillConfig, System, Calculation, Properties
 from .reference import STATE_LABEL
 
+# Role hyperparameter blocks: one per network family plus its optional
+# second hyperparameter set.
+ROLE_BLOCKS = ('e', 'e2', 'eg', 'eg2', 'g', 'g2',
+               'nac', 'nac2', 'soc', 'soc2')
+
 
 def _pair_list(raw):
     """Read a declared state-pair list into integer pairs.
@@ -157,9 +162,8 @@ def normalize(config: SkillConfig) -> SkillConfig:
     # hyperparameters in Calculation. The placeholder arrays derived above
     # belong to Properties only; a role section is input and passes through
     # untouched.
-    calc_updates['eg'] = config.calculation.eg
-    calc_updates['nac'] = config.calculation.nac
-    calc_updates['soc'] = config.calculation.soc
+    for _role in ROLE_BLOCKS:
+        calc_updates[_role] = getattr(config.calculation, _role)
 
     return config.model_copy(update={
         'system': config.system.model_copy(update=system_updates),

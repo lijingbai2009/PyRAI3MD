@@ -41,7 +41,7 @@ import time
 import numpy as np
 
 from ..schema.hyper import build_member_hyper
-from ..schema.method import (ROLE_ENERGY, ROLE_NAC, ROLE_SECTIONS,
+from ..schema.method import (ROLE_E, ROLE_G, ROLE_NAC, ROLE_SECTIONS,
                              ROLE_SOC, profile_ensembles)
 from ..schema.reference import LABEL_SOC_UNIT
 from . import trainer_data as data_io
@@ -56,7 +56,7 @@ _RULE = '-' * 79
 # Report columns and folder order, spelled as the framework's run log
 # spells them (utilities/print_results.py).
 _TRAINING_CHANNELS = ('energy', 'gradient', 'nac', 'soc')
-_TRAINING_ROLES = (ROLE_ENERGY, ROLE_NAC, ROLE_SOC)
+_TRAINING_ROLES = (ROLE_E, 'energy_grad', ROLE_G, ROLE_NAC, ROLE_SOC)
 
 
 def targets_for(config):
@@ -135,8 +135,16 @@ def ensemble_hyper(config, folder, model_type, natom, indices):
         base['plots']['unit_energy'] = LABEL_SOC_UNIT
         base['plots']['unit_gradient'] = ''
 
-    return build_member_hyper(section, base, calculation.mult_nn,
-                              dict(getattr(calculation, section) or {}))
+    block = dict(getattr(calculation, section) or {})
+    block2 = dict(getattr(calculation, section + '2', {}) or {})
+    level = int(getattr(calculation, section + '_type', 0) or 0)
+    if level == 2:
+        # Exactly two members: the role block and its role2 partner, one
+        # hyperparameter set each.
+        first = build_member_hyper(section, base, 1, block)
+        second = build_member_hyper(section, base, 1, block2)
+        return first + second
+    return build_member_hyper(section, base, calculation.mult_nn, block)
 
 
 def check_phaseless(folder, member_hyper, train_mode):

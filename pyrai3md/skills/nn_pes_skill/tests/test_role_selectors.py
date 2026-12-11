@@ -1,0 +1,121 @@
+"""
+Tests for the role-type input surface: e/eg/g/soc/nac selectors.
+
+The selectors replace method/profile: 0 turns a role off, 1 broadcasts one
+hyperparameter set to mult_nn members, 2 carries exactly two sets in the
+role and role2 blocks and refuses mult_nn. These tests need no TensorFlow.
+"""
+
+import unittest
+
+from pyrai3md.skills.nn_pes_skill import query
+from pyrai3md.skills.nn_pes_skill.schema.adapter import build_config
+from pyrai3md.skills.nn_pes_skill.schema.normalize import normalize
+from pyrai3md.skills.nn_pes_skill.schema.validate import validate
+
+ATOMS = ['H', 'H']
+COORDS = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.74]]
+
+
+def config(jobtype='train', **over):
+    raw = {
+        'profile': '', 'jobtype': jobtype, 'driver': 'main',
+        'modeldir': '/tmp/nn_models', 'mult_nn': 2,
+        'nstate': 2, 'atoms': ATOMS, 'coordinates': COORDS,
+    }
+    if jobtype == 'train':
+        raw['train_data'] = '/tmp/train.json'
+    raw.update(over)
+    return validate(normalize(build_config(raw)))
+
+
+class TestSelectors(unittest.TestCase):
+
+    def test_type_one_derives_the_training_profile(self):
+        cfg = config(eg_type=1, eg={'epo': '2'})
+        self.assertEqual(cfg.calculation.profile, 'eg_train')
+        self.assertEqual(cfg.calculation.mult_nn, 2)
+
+    def test_energy_and_gradient_roles_coexist(self):
+        cfg = config(e_type=1, g_type=1,
+                     e={'epo': '2'}, g={'epo': '2'})
+        self.assertEqual(cfg.calculation.profile, 'e-g_train')
+
+    def test_energy_and_energy_grad_are_alternatives(self):
+        with self.assertRaisesRegex(ValueError, 'e_type and eg_type'):
+            config(e_type=1, eg_type=1, e={'epo': '2'}, eg={'epo': '2'})
+
+    def test_gradient_and_energy_grad_are_alternatives(self):
+        with self.assertRaisesRegex(ValueError, 'g_type and eg_type'):
+            config(g_type=1, eg_type=1, g={'epo': '2'}, eg={'epo': '2'})
+
+    def test_at_least_one_role_is_required(self):
+        with self.assertRaisesRegex(ValueError, 'no role is enabled'):
+            config()
+
+    def test_type_two_uses_two_blocks_and_refuses_mult_nn(self):
+        cfg = config(eg_type=2, mult_nn=0,
+                     eg={'epo': '10'}, eg2={'epo': '20'})
+        self.assertEqual((cfg.calculation.profile, cfg.calculation.mult_nn),
+                         ('eg_train', 2))
+        with self.assertRaisesRegex(ValueError, 'mult_nn is mutually'):
+            config(eg_type=2, mult_nn=2, eg={'epo': '10'},
+                   eg2={'epo': '20'})
+
+    def test_type_two_needs_both_blocks(self):
+        with self.assertRaisesRegex(ValueError, 'write both'):
+            config(eg_type=2, mult_nn=0, eg={'epo': '10'})
+
+    def test_type_one_refuses_a_role2_block(self):
+        with self.assertRaisesRegex(ValueError, 'needs eg_type 2'):
+            config(eg_type=1, eg={'epo': '10'}, eg2={'epo': '20'})
+
+    def test_type_one_and_type_two_cannot_mix(self):
+        with self.assertRaisesRegex(ValueError, 'cannot be mixed'):
+            config(eg_type=2, soc_type=1, mult_nn=0,
+                   eg={'epo': '10'}, eg2={'epo': '20'},
+                   soc={'epo': '10'})
+
+    def test_a_block_without_its_role_is_refused(self):
+        with self.assertRaisesRegex(ValueError, 'is 0'):
+            config(eg={'epo': '10'})
+
+    def test_retired_method_is_refused(self):
+        with self.assertRaisesRegex(ValueError, 'method.*retired'):
+            config(eg_type=1, eg={'epo': '2'}, method='mlp_eg')
+
+
+class TestServingCoverage(unittest.TestCase):
+
+    def test_gradient_needs_a_producer(self):
+        with self.assertRaisesRegex(ValueError, 'set g_type or eg_type'):
+            config(jobtype='energy gradient', e_type=1)
+
+    def test_energy_and_gradient_come_from_the_two_models(self):
+        cfg = config(jobtype='energy gradient', e_type=1, g_type=1)
+        self.assertEqual(cfg.calculation.profile, 'e-g')
+
+    def test_energy_grad_serves_both_channels(self):
+        cfg = config(jobtype='energy gradient', eg_type=1)
+        self.assertEqual(cfg.calculation.profile, 'eg')
+
+
+class TestHelpers(unittest.TestCase):
+
+    def test_member_count_follows_the_selector(self):
+        self.assertEqual(query.get_member_count(
+            {'eg_type': 1, 'mult_nn': 3}), 3)
+        self.assertEqual(query.get_member_count(
+            {'eg_type': 2, 'mult_nn': 0}), 2)
+
+    def test_prepare_stamps_the_profile_and_marker(self):
+        flat = query.prepare_skill_config({
+            'jobtype': 'train', 'driver': 'main', 'eg_type': 1,
+            'mult_nn': 2})
+        self.assertEqual(flat['profile'], 'eg_train')
+        self.assertEqual(flat['mult_nn'], 2)
+        self.assertTrue(flat['_profile_derived'])
+
+
+if __name__ == '__main__':
+    unittest.main()

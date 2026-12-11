@@ -1606,7 +1606,7 @@ TRAINING_CHANNELS = ('energy', 'gradient', 'nac', 'soc')
 # Ensemble folders in report order. A folder is a role: the energy family,
 # the coupling family and the spin-orbit family train independently and
 # each reports its own per-member error.
-_TRAINING_ROLES = ('energy_grad', 'nac', 'soc')
+_TRAINING_ROLES = ('energy', 'energy_grad', 'grad', 'nac', 'soc')
 
 
 def _format_nn_training(results, system=None):

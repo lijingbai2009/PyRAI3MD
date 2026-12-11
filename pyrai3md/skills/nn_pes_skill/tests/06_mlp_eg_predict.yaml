@@ -31,7 +31,7 @@ input:
   nstate: 2
   state_spin: [0, 0]
   jobtype: prediction
-  method: mlp_eg
+  eg_type: 1
   execution_mode: local
   scratch_path: ./tmp
   nn_project: NN_EG
