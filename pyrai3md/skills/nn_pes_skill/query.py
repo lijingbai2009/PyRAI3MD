@@ -169,7 +169,11 @@ def prepare_skill_config(config, driver='main'):
     info = derive_profile(
         merged, str(merged.get('jobtype') or ''), driver)
     merged['profile'] = info['profile']
-    merged['mult_nn'] = info['members']
+    # A type-2 role defines its two members by its own blocks; writing the
+    # effective count back into mult_nn would read as a user declaration
+    # and trip the mutual-exclusion check in the skill validation.
+    merged['mult_nn'] = (0 if any(value == 2 for value in info['types'].values())
+                         else info['members'])
     merged['method'] = ''
     merged[DERIVED_PROFILE_MARKER] = True
     return merged

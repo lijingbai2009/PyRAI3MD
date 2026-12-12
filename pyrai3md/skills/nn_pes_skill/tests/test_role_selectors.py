@@ -147,6 +147,15 @@ class TestHelpers(unittest.TestCase):
         self.assertEqual(flat['mult_nn'], 2)
         self.assertTrue(flat['_profile_derived'])
 
+    def test_prepare_leaves_mult_nn_unset_for_type_two(self):
+        # The effective count is 2, but writing it back would read as a
+        # user declaration and trip the skill's own exclusion check.
+        flat = query.prepare_skill_config({
+            'jobtype': 'train', 'driver': 'main', 'eg_type': 2,
+            'mult_nn': 0})
+        self.assertEqual(flat['profile'], 'eg_train')
+        self.assertEqual(flat['mult_nn'], 0)
+
 
 if __name__ == '__main__':
     unittest.main()

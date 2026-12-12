@@ -113,7 +113,9 @@ class NNPESBackend:
                     str(raw_config.get('driver') or 'main'))
                 raw_config = dict(raw_config)
                 raw_config['profile'] = info['profile']
-                raw_config['mult_nn'] = info['members']
+                raw_config['mult_nn'] = (
+                    0 if any(value == 2 for value in info['types'].values())
+                    else info['members'])
             else:
                 method = raw_config.get('method', '')
                 jobtype = raw_config.get('jobtype', 'energy')
