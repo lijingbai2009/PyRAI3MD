@@ -103,9 +103,13 @@ class TestStructureExemptions(unittest.TestCase):
         self.assertEqual(state.pmd.system.atoms, ['H', 'H'])
         self.assertEqual(state.pmd.system.natom, 2)
         self.assertEqual(state.pmd.system.mass, [1.008, 1.008])
+        self.assertEqual(state.pmd.system.coordinates,
+                         [[0.0, 0.0, 0.0], [0.0, 0.0, 0.74]])
         skill = state.theory[0]['config']['skill_config']
         self.assertEqual(skill['atoms'], ['H', 'H'])
         self.assertEqual(skill['natom'], 2)
+        self.assertEqual(skill['coordinates'],
+                         [[0.0, 0.0, 0.0], [0.0, 0.0, 0.74]])
 
         from pyrai3md.workflow.initcond import resolve_initial_conditions
         batch = resolve_initial_conditions(state)
@@ -129,6 +133,8 @@ class TestStructureExemptions(unittest.TestCase):
         self.assertTrue(AdaptiveSampling.prepare(state))
         self.assertEqual(state.pmd.system.atoms, ['H', 'C', 'N'])
         self.assertEqual(state.pmd.system.natom, 3)
+        self.assertEqual(len(state.pmd.system.coordinates), 3)
+        self.assertEqual(len(state.pmd.system.velocities), 3)
 
     def test_heading_omits_structure_never_read(self):
         config_, raw = self._pipeline(_payload('train', 'log_without_geom'))

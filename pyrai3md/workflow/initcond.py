@@ -361,42 +361,61 @@ def resolve_initial_conditions(state):
             for sample in ensemble]
 
 
-def initial_condition_symbols(state):
-    """Element labels the configured initial-condition source carries."""
+def initial_condition_geometry(state):
+    """Symbols and a first frame from the configured initial-condition source."""
     dynamics = state.pmd.dynamics
     initcond = normalize_initcond(dynamics.initcond)
     title = str(getattr(state.pmd.control, 'title', '') or 'pyrai3md')
     if initcond in ('read', 'load'):
-        return list(read_init_symbols('%s.init.xyz' % title))
+        symbols, frames = _read_init_frames('%s.init.xyz' % title)
+        coordinates, velocities = frames[0]
+        return list(symbols), coordinates, velocities
     if initcond in ('wigner', 'boltzmann'):
         freqdata = load_frequency_data(title, dynamics.format)
-        return [str(symbol) for symbol in freqdata.get('atoms', [])]
-    return []
+        sample = sample_initial_conditions(
+            freqdata, 1, method=initcond,
+            temp=float(dynamics.temperature),
+            seed=int(getattr(state.pmd.control, 'gl_seed', 1) or 1))[0]
+        return ([str(symbol) for symbol in freqdata.get('atoms', [])],
+                sample['coordinates'], sample['velocities'])
+    return [], None, None
 
 
 def adopt_initial_structure(state):
-    """Fill missing atom labels and masses from the initial-condition source.
+    """Fill missing geometry from the initial-condition source.
 
     Adaptive sampling can describe its starting structures in
     `<title>.init.xyz` (read/load) or in the frequency record
-    (wigner/boltzmann), so the input itself may carry no geometry. The
-    execution graph is already built at this point, so the adopted
-    labels are also stamped onto each task's skill configuration.
+    (wigner/boltzmann), so the input itself may carry no geometry. One
+    frame is adopted here as the state's initial geometry; the trajectory
+    batch is still resolved from the source later. The execution graph is
+    already built at this point, so the values are also stamped onto each
+    task's skill configuration.
     """
     system = state.pmd.system
-    if system.atoms:
+    need_labels = not system.atoms
+    need_geometry = not system.coordinates
+    if not need_labels and not need_geometry:
         return False
-    symbols = initial_condition_symbols(state)
-    if not symbols:
-        return False
-    system.atoms = list(symbols)
-    system.natom = len(symbols)
-    if not system.mass:
-        system.mass = derive_masses(symbols)
+    symbols, coordinates, velocities = initial_condition_geometry(state)
+    if need_labels:
+        if not symbols:
+            return False
+        system.atoms = list(symbols)
+        system.natom = len(symbols)
+        if not system.mass:
+            system.mass = derive_masses(symbols)
+    if need_geometry and coordinates is not None:
+        system.coordinates = np.asarray(coordinates).tolist()
+        system.velocities = np.asarray(velocities).tolist()
+    labels = list(system.atoms)
     for _category, task in state.iter_tasks():
         config = task.get('config') or {}
         skill = config.get('skill_config')
         if isinstance(skill, dict):
-            skill['atoms'] = list(symbols)
-            skill['natom'] = len(symbols)
+            skill['atoms'] = labels
+            skill['natom'] = len(labels)
+            if system.coordinates:
+                skill['coordinates'] = [list(row) for row in system.coordinates]
+                skill['velocities'] = [list(row) for row in system.velocities]
     return True
