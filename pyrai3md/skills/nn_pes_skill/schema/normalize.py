@@ -172,10 +172,30 @@ def normalize(config: SkillConfig) -> SkillConfig:
     })
 
 
+def _geometry_comes_from_data(data):
+    """Whether this request takes its geometry from a file, not the input.
+
+    A fit or a test-set evaluation reads the structures from its data
+    file, so the input need not carry a molecule block. A serving request
+    evaluates the geometry it is handed, and still needs one.
+    """
+    tokens = str(data.get('jobtype') or '').lower().split()
+    profile = str(data.get('profile') or '').lower()
+    if profile.endswith('_train') or 'train' in tokens or 'search' in tokens:
+        return True
+    return bool(str(data.get('pred_data') or '').strip()) and (
+        'prediction' in tokens or 'predict' in tokens or profile)
+
+
 def verify_system(data: dict) -> dict:
-    # A potential needs a geometry it can be asked about.
+    # A potential needs a geometry it can be asked about, unless the
+    # request reads every structure from its training/test data.
     atoms = data['atoms']
     coordinates = data['coordinates']
+
+    if not atoms and not coordinates and _geometry_comes_from_data(data):
+        data['natom'] = 0
+        return data
 
     if len(atoms) != len(coordinates):
         raise ValueError("The number of atoms and coordinates do not match.")

@@ -624,6 +624,10 @@ def run(config, container, calcdir):
     started = time.perf_counter()
 
     targets, _arrays = prepared_or_raise(config, container, folder_root)
+    if not config.system.natom:
+        # A data-driven request carries no input geometry; the report
+        # states the atom count of the set that was actually fitted.
+        config.system.natom = int(_arrays['xyz'].shape[1])
 
     arm = get_train_arm(config)
     records = run_training(config, targets, arm=arm)

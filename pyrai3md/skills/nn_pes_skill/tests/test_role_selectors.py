@@ -100,6 +100,19 @@ class TestServingCoverage(unittest.TestCase):
         self.assertEqual(cfg.calculation.profile, 'eg')
 
 
+class TestDataDrivenGeometry(unittest.TestCase):
+
+    def test_a_training_request_needs_no_input_geometry(self):
+        cfg = config(eg_type=1, eg={'epo': '2'},
+                     atoms=[], coordinates=[])
+        self.assertEqual(cfg.calculation.profile, 'eg_train')
+
+    def test_a_serving_request_still_needs_geometry(self):
+        with self.assertRaisesRegex(ValueError, 'at least two atoms'):
+            config(jobtype='energy', eg_type=1,
+                   atoms=[], coordinates=[])
+
+
 class TestClassicAliases(unittest.TestCase):
 
     def test_legacy_selector_spelling_beats_the_default_zero(self):

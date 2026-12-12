@@ -113,6 +113,10 @@ def load_test_set(config):
     arrays = data_io.match_labels(dataset)
     if arrays['xyz'].shape[0] < 1:
         raise ValueError("test file %s carries no geometry" % path)
+    if not config.system.natom:
+        # The test set is the geometry of this request; the input need
+        # not carry one for a data-driven evaluation.
+        config.system.natom = int(arrays['xyz'].shape[1])
     return {'dataset': dataset, 'labels': arrays}
 
 
