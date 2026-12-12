@@ -100,6 +100,24 @@ class TestServingCoverage(unittest.TestCase):
         self.assertEqual(cfg.calculation.profile, 'eg')
 
 
+class TestClassicAliases(unittest.TestCase):
+
+    def test_legacy_selector_spelling_beats_the_default_zero(self):
+        from pyrai3md.skills.nn_pes_skill.schema.adapter import (
+            apply_input_aliases)
+        # The defaults fill every selector with 0 before the alias is
+        # applied; that placeholder must not hide nn_eg_type.
+        aliased = apply_input_aliases({'nn_eg_type': '1', 'eg_type': 0})
+        self.assertEqual(aliased['eg_type'], '1')
+        self.assertNotIn('nn_eg_type', aliased)
+
+    def test_a_written_canonical_selector_wins(self):
+        from pyrai3md.skills.nn_pes_skill.schema.adapter import (
+            apply_input_aliases)
+        aliased = apply_input_aliases({'nn_eg_type': '1', 'eg_type': 2})
+        self.assertEqual(aliased['eg_type'], 2)
+
+
 class TestHelpers(unittest.TestCase):
 
     def test_member_count_follows_the_selector(self):

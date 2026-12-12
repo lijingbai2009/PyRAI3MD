@@ -50,9 +50,18 @@ DERIVED_PROFILE_MARKER = '_profile_derived'
 
 
 def apply_input_aliases(raw_dict):
-    """Map classic selector spellings onto the canonical names."""
+    """Map classic selector spellings onto the canonical names.
+
+    A canonical key already present only wins when it carries a real
+    choice: the schema defaults fill every selector with 0 before the
+    framework hands a merged config over, and that placeholder must not
+    hide the legacy spelling the user actually wrote.
+    """
     for alias, canonical in INPUT_ALIASES.items():
-        if alias in raw_dict and canonical not in raw_dict:
+        if alias not in raw_dict:
+            continue
+        current = raw_dict.get(canonical)
+        if current in (None, '', 0, '0'):
             raw_dict[canonical] = raw_dict.pop(alias)
     return raw_dict
 
