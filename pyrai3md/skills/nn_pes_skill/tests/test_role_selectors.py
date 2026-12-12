@@ -99,6 +99,14 @@ class TestServingCoverage(unittest.TestCase):
         cfg = config(jobtype='energy gradient', eg_type=1)
         self.assertEqual(cfg.calculation.profile, 'eg')
 
+    def test_a_coupling_only_role_answers_the_derived_energy_request(self):
+        # The framework expands a nac/soc request to include energy; the
+        # coupling network reports its own channel and must stay usable.
+        cfg = config(jobtype='energy nac', nac_type=1)
+        self.assertEqual(cfg.calculation.profile, 'nac')
+        cfg = config(jobtype='energy soc', soc_type=1)
+        self.assertEqual(cfg.calculation.profile, 'soc')
+
 
 class TestDataDrivenGeometry(unittest.TestCase):
 

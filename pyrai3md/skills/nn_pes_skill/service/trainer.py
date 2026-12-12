@@ -116,7 +116,13 @@ def ensemble_hyper(config, folder, model_type, natom, indices):
     # the phaseless loss enumerates state phases over it, and `mlp_nac`
     # also derives its virtual-potential width from it. The coupling
     # channel count is a separate fact that only those families carry.
-    base['model']['states'] = int(config.system.nstate)
+    states = int(config.system.nstate)
+    if folder == ROLE_SOC:
+        # The spin-orbit network has one output per declared pair, not one
+        # per electronic state; the pair count is its output width.
+        states = (len(config.system.soc_pair_map or [])
+                  or int(config.system.nsoc or 0))
+    base['model']['states'] = states
     if 'nnac' in base['model']:
         base['model']['nnac'] = int(config.system.nnac)
         # Which pair each coupling channel stands for, in channel order.

@@ -453,6 +453,14 @@ def derive_profile(config, jobtype='', driver='main'):
             providers = [token for token in active
                          if token in CHANNEL_TOKENS[channel]]
             if not providers:
+                if channel == 'energy' and requested & {'nac', 'soc'}:
+                    # The framework makes energy a dependency of nac/soc,
+                    # so a single-point coupling request arrives here as
+                    # 'energy nac' or 'energy soc'. A coupling-only skill
+                    # reports the channel it was asked for, and refusing
+                    # the derived energy request would make that profile
+                    # unusable.
+                    continue
                 raise ValueError(
                     "jobtype %r asks for %s, but no active role produces "
                     "it; set %s" % (jobtype, channel, _provider_hint(channel)))

@@ -282,6 +282,17 @@ class TestCouplingDeclaration(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.trainer.check_phaseless('nac', [hyper], 'training')
 
+    def test_the_soc_width_is_the_pair_count(self):
+        import types
+        config = types.SimpleNamespace(
+            system=types.SimpleNamespace(
+                nstate=3, nsoc=2, soc_pair_map=[[0, 2], [1, 2]]),
+            calculation=types.SimpleNamespace(mult_nn=1, soc={}, soc2={}))
+        hyper = self.trainer.ensemble_hyper(
+            config, 'soc', 'mlp_e', natom=4,
+            indices={'invd': [], 'angle': [], 'dihed': []})[0]
+        self.assertEqual(hyper['model']['states'], 2)
+
     def test_the_loss_is_refused_for_a_repeated_pair(self):
         hyper = self._hyper(3, [[0, 1], [0, 1]])
         with self.assertRaises(ValueError):
