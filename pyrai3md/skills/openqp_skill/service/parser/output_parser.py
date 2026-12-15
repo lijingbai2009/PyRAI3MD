@@ -690,10 +690,10 @@ def _fill_socme(config, calcdir, results) -> None:
 def _fill_sscme(config, calcdir, results) -> None:
     """Read `<project>.sscme` and collapse it to one value per S-Q pair.
 
-    OpenQP 1.4 writes four columns - S_index, Q_index, M, V_SQ(cm-1) -
-    with one row per (singlet, quintet, M=-2..+2) triple.  The five M
-    components of one pair are combined with the same RSS rule the SOC
-    reader uses for its three Ms components.
+    OpenQP 1.4 writes six columns - S_index, Q_index, M, Re, Im, Absolute
+    (cm-1) - with one row per (singlet, quintet, M=-2..+2) triple.  The
+    five M components of one pair are combined with the same RSS rule the
+    SOC reader uses for its three Ms components.
     """
     if not config.ssc_pair_map:
         return
@@ -708,6 +708,11 @@ def _fill_sscme(config, calcdir, results) -> None:
             "for spin-spin coupling (check the OpenQP log)"
             % (ssc_name, calcdir))
     table = np.atleast_2d(table)
+    if table.shape[1] < 6:
+        raise RuntimeError(
+            "OpenQP export file '%s' in %s has %d column(s); OpenQP 1.4 "
+            "writes six (S_index Q_index M Re Im Absolute)"
+            % (ssc_name, calcdir, table.shape[1]))
     expected = ladder_s * ladder_q * 5
     if len(table) != expected:
         raise RuntimeError(
@@ -719,7 +724,7 @@ def _fill_sscme(config, calcdir, results) -> None:
     for row in table:
         ist, jst = int(row[0]), int(row[1])
         key = (ist, ladder_s + ladder_t + jst)
-        collapsed[key] = collapsed.get(key, 0.0) + float(row[3]) ** 2
+        collapsed[key] = collapsed.get(key, 0.0) + float(row[5]) ** 2
 
     spins = [int(value) for value in (config.state_spin or [])]
     values = []

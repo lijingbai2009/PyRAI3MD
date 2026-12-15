@@ -8,7 +8,7 @@ Covered here, without an OpenQP installation:
   (underscore aliases and the legacy nccv flag) map to [tdhf] type;
 - the <project>.<table> export names and the spin-label placement
   (`<project>.grad_t_2`, `<project>.energies_s`, ...);
-- the four-column <project>.sscme table;
+- the six-column <project>.sscme table;
 - [nac] type (nac_algorithm) and its analytic scope;
 - per-ladder static-NAC selectors (nac_s / nac_t) and their refusals;
 - the NC-only quintet boundary.
@@ -112,19 +112,16 @@ class TestMethodVocabulary(unittest.TestCase):
         self.assertIn('type=nc-cv-mrsf\n',
                       build_input(config, _workflow(config)))
 
-    def test_nc_cv_coupling_driver_omits_the_nc_spc_alias(self):
-        # nc_spc is defined for excitation energies and gradients only;
-        # the alias cannot be used on runtype=ssc/soc, so the kernel is
-        # spelled explicitly there.
+    def test_nc_cv_alias_is_used_on_the_coupling_driver(self):
+        # OpenQP 1.4 accepts nc_spc on the ssc/soc/prop/data drivers too,
+        # so the alias is written as-is and expanded by the engine.
         config = _config(method='nc-cv-mrsf', profile='mrsf_ssc',
                          state_spin=[0, 4], nstate=2, target_states=[0, 1],
                          jobtype='energy ssc', nstate_q=1)
         text = build_input(config, _workflow(config))
-        self.assertIn('type=mrsf\n', text)
-        self.assertIn('nc_kernel=2', text)
-        self.assertIn('cv_nc_qkernel=true', text)
-        self.assertNotIn('nc_spc', text)
-        self.assertNotIn('type=nc-cv-mrsf', text)
+        self.assertIn('type=nc-cv-mrsf\n', text)
+        self.assertNotIn('nc_kernel=', text)
+        self.assertNotIn('cv_nc_qkernel', text)
 
     def test_nccv_conflicts_are_refused(self):
         with self.assertRaises(ValueError):
@@ -183,7 +180,7 @@ class TestExportNames(unittest.TestCase):
 
 class TestSscmeTable(unittest.TestCase):
 
-    def test_four_column_table_is_collapsed_over_m(self):
+    def test_six_column_table_is_collapsed_over_m(self):
         config = _config(profile='mrsf_ssc', method='nc-cv-mrsf',
                          state_spin=[0, 4], nstate=2, target_states=[0, 1],
                          jobtype='energy ssc', nstate_s=1, nstate_q=1)
@@ -193,15 +190,33 @@ class TestSscmeTable(unittest.TestCase):
                        np.array([0.0, -1.0])[:, None])
             np.savetxt(os.path.join(tmp, 'probe.energies_q'),
                        np.array([0.0, -0.5])[:, None])
-            rows = [[0, 0, ms, value] for ms, value in
+            # Re/Im stay zero so the assertion proves the Absolute column
+            # is the one being collapsed.
+            rows = [[0, 0, ms, 0.0, 0.0, value] for ms, value in
                     zip(range(-2, 3), (1.0, 2.0, 3.0, 4.0, 5.0))]
-            np.savetxt(os.path.join(tmp, 'probe.sscme'), np.array(rows),
-                       header='S_index Q_index M V_SQ(cm-1)')
+            np.savetxt(
+                os.path.join(tmp, 'probe.sscme'), np.array(rows),
+                header='S_index Q_index M Re(cm-1) Im(cm-1) Absolute(cm-1)')
             results = parse_export_files(config, tmp, wf)
         self.assertEqual(len(results['ssc']), 1)
         self.assertAlmostEqual(float(results['ssc'][0]), np.sqrt(55.0),
                                places=9)
         self.assertAlmostEqual(results['energy'][1], -0.5, places=9)
+
+    def test_a_four_column_sscme_is_refused(self):
+        config = _config(profile='mrsf_ssc', method='nc-cv-mrsf',
+                         state_spin=[0, 4], nstate=2, target_states=[0, 1],
+                         jobtype='energy ssc', nstate_s=1, nstate_q=1)
+        wf = _workflow(config)
+        with tempfile.TemporaryDirectory() as tmp:
+            np.savetxt(os.path.join(tmp, 'probe.energies_s'),
+                       np.array([0.0, -1.0])[:, None])
+            rows = [[0, 0, ms, value] for ms, value in
+                    zip(range(-2, 3), (1.0, 2.0, 3.0, 4.0, 5.0))]
+            np.savetxt(os.path.join(tmp, 'probe.sscme'), np.array(rows))
+            with self.assertRaises(RuntimeError) as ctx:
+                parse_export_files(config, tmp, wf)
+        self.assertIn('six', str(ctx.exception))
 
     def test_a_missing_sscme_is_refused(self):
         config = _config(profile='mrsf_ssc', method='nc-cv-mrsf',

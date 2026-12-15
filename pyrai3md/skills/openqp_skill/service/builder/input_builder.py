@@ -312,26 +312,15 @@ def build_tdhf_section(config, workflow) -> str:
         if config.nstate_q:
             ladder_line += f"\nnstate_q={config.nstate_q}"
 
-    # The nc-cv-mrsf alias also enables nc_spc, which OpenQP 1.4 defines
-    # for excitation energies and gradients only (an SSC/SOC run aborts on
-    # it).  Coupling and property drivers therefore spell the same kernel
-    # explicitly, leaving nc_spc out.
-    td_type = config.td_type
-    kernel_line = ''
-    if td_type == 'nc-cv-mrsf' and workflow.runtype not in (
-            'energy', 'grad', 'optimize', 'hess'):
-        td_type = 'mrsf'
-        kernel_line = ('\nnc_kernel=2\ncv4os=true\ncv4os_full=true'
-                       '\ncv_nc_qkernel=true\ncv_nc_pqkernel=true')
-
+    # OpenQP 1.4 expands each MRSF kernel alias (mrsf / nc-mrsf / cv-mrsf /
+    # nc-cv-mrsf) into its selector switches on every response driver.
     return TDHF_TEMPLATE.format(
-        td_type=td_type,
+        td_type=config.td_type,
         nstate=nstate,
         td_maxit=config.td_maxit,
         td_converge=config.td_converge,
         multiplicity_line=multiplicity_line,
         ladder_line=ladder_line,
-        kernel_line=kernel_line,
     )
 
 

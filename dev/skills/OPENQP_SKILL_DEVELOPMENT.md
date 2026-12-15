@@ -5,14 +5,13 @@ OpenQP 1.4.  Export tables are named `<project>.<stem>[_<s|t|q>][_<i>...]`
 (the calculation name prefixes every table; ESPF and the optimization
 files stay bare).  The MRSF kernel moved onto the method vocabulary
 (`mrsf` / `nc-mrsf` / `cv-mrsf` / `nc-cv-mrsf`, mapped to `[tdhf] type`;
-`nccv` remains the nc-cv alias).  The nc-cv alias enables `nc_spc`,
-which the engine admits for energies/gradients only, so coupling and
-property drivers spell `type=mrsf` plus the kernel switches without it.  Static NAC gained `[nac] type`
-(`nac_algorithm`), a two-manifold run names per-ladder pairs
+`nccv` remains the nc-cv alias).  OpenQP 1.4 expands the alias on every
+response driver (including SOC/SSC/prop/data/nac).  Static NAC gained
+`[nac] type` (`nac_algorithm`), a two-manifold run names per-ladder pairs
 (`nac_s`/`nac_t`) and reads `<project>.nac_<label>_<i>_<j>`, and
-`sscme` is the four-column S-Q table.  Sections 1.5, 1.6, 2.1, 3.2 and
-5.1 below were updated for this round; the rest of the 1.3 prose still
-holds where it does not mention bare export names.
+`sscme` is the six-column S-Q table (`S Q M Re Im Absolute`).  Sections
+1.5, 1.6, 2.1, 3.2 and 5.1 below were updated for this round; the rest of
+the 1.3 prose still holds where it does not mention bare export names.
 
 Last updated: 2026-10-27 19:02 (#427 按用户裁定把 nproc 并入 openqp_nproc：Environment 不再有 nproc 字段，裸名经 RETIRED_RESOURCES 按名拒绝；run_templates 的 mpirun -n 与 slurm --ntasks、validate 的 use_mpi 检查都改读 openqp_nproc；manifest 的 control_parameters 与 resources.ranks.keyword 同步改名，框架侧资源声明闸允许 ranks 由技能用自己的前缀名声明。本轮校订 3.1 的 mpi_command 行、3.2 的 openqp_nproc/mpi_command/hess_thread 行、6 与 6a，其余小节沿上次口径未重新校订。此前 2026-10-27 17:40 (#426 按用户裁定收口数值差分的并行度口径：删除 hess_thread/nac_thread 两个键（它们写的 [hess]nproc/[nac]nproc 只在非 MPI 分支被读），rank 数与 OMP 线程分别由 nproc/openqp_nproc 与 thread/openqp_thread 决定且都不进 inp；6a 改写为两键一表，3.2 的两行改为退役说明，4 的 [nac] 行去掉 nproc，mrsf_nac 用例删掉 nac_thread，adapter 的 RETIRED_RESOURCES 按名拒绝两个旧键。此前 2026-10-27 17:25 (新增 6a 说明数值 Hessian/NAC 差分池的并行度由谁决定：MPI 下 rank 即 worker、`[hess]nproc`/`[nac]nproc` 只约束非 MPI 线程池、rank 数没有输入关键词只由启动器决定；3.2 的 hess_thread/nac_thread 两行同改为点明只在非 MPI 路径生效。本轮只改这两处，其余小节未重新校订。此前 2026-10-23 07:40 (OpenQP 1.3 spin-orbit support: section 1.3 is rewritten from 'No SOC Support' to what the engine answers and refuses, with a new 1.3a for the `socme` table; 1.5/1.6 report the ladder-labelled export names, the per-ladder index arithmetic and the conditional triplet-row rule; 2.1 lists 17 profiles; 3.2 registers dosoc/nstate_s/nstate_t/grad_s/grad_t/soc_2e/scf_converger/scal_rel/escalation; 4 says which lines each section now writes; 5.1/5.2 cover socme and its refusals; 7 counts 16 case files and names test_soc_routing.py; 8 replaces 'Not supported'. Every number quoted there was measured on OpenQP 1.3.1 on the test environment. Sections 1.1-1.2, 1.4, 2.2-2.3, 3.1, 3.3 and 6 were not re-audited. Before it, 2026-10-22 22:30 (section 1.3 now says the SOC field shapes exist and no SOC capability is registered; the parser section reports the `RuntimeError` on a missing `energies`/`grad_<i>` export instead of a silent zero, with NAC vectors the only zero-filled case; the Calculation/Environment field lists move `nstate` and `openqp_project` to their real models; the case list is 13 with `mrsf_nonadiabatic_dynamics`; the profile contract is cited at `query.py::resolve_profile`; config section and generator naming updated as in MOLCAS. The rest was not re-audited. Before it, 2026-10-11 16:25)
 
@@ -343,7 +342,7 @@ The config is composed of 5 Pydantic sub-models nested in one `SkillConfig`, wit
 | `opt_status.txt` | Convergence status (bare) | output_parser |
 | `<project>.hess.json` | Hessian matrix | output_parser |
 | `<project>.socme` | spin-orbit table, one row per (singlet, triplet, Ms), cm-1 (1.3a) | output_parser |
-| `<project>.sscme` | S-Q table, `S Q M V_SQ(cm-1)`, five M rows per pair | output_parser |
+| `<project>.sscme` | S-Q table, `S Q M Re Im Absolute(cm-1)`, five M rows per pair | output_parser |
 | `<project>.energies_s` / `_t` / `_q` | per-ladder state energies (two-manifold runs only) | output_parser |
 | `<project>.grad_s_<i>` / `grad_t_<i>` | per-ladder gradient of root i (two-manifold runs only) | output_parser |
 | `<project>.nac_s_<i>_<j>` / `nac_t_...` | per-ladder NAC vectors (two-manifold runs only) | output_parser |

@@ -1347,8 +1347,7 @@ skills:
     # #496: the current package resolves liboqp from site-packages;
     # openqp_path/OPENQP_ROOT are retired. Keep the dependency exports.
     shell:
-    # OpenQP 1.4 (nc-cv-staged, rebuilt 2026-12-11) venv on the remote host.
-    - export PATH=/share/workspace/lijb/nccv_mrsf/build/oqp14_venv_20261211/bin:$PATH
+    # OpenQP 1.4 comes from the active aicclab environment on PATH.
     - export GCC_LIB=/public/software/compiler/gcc-11.3.0/lib64
     - export MKL_LIB=/public/software/compiler/intel/oneapi/mkl/2025.2/lib/intel64/
     - export MKL_INTERFACE_LAYER="@_MKL_INTERFACE_LAYER@"

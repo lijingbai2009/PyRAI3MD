@@ -47,10 +47,8 @@ Method mapping to OpenQP input:
   `[tdhf]type` set to that spelling; OpenQP 1.4 expands the alias into the
   kernel switches (`nc_kernel=2`, `cv4os/cv4os_full`, and the nc-CV Q/P-Q
   kernels). Underscore spellings are accepted. `nccv=true` is the legacy
-  alias for `nc-cv-mrsf`.  The alias also enables `nc_spc`, which OpenQP
-  defines for excitation energies and gradients only; on `soc`/`ssc`/
-  `data`/`prop`/`nac` the skill writes `type=mrsf` plus the same kernel
-  switches explicitly, without `nc_spc`.
+  alias for `nc-cv-mrsf`.  OpenQP 1.4 expands the alias on every response
+  driver (including SOC/SSC/prop/data/nac).
 
 ### Spin-orbit coupling (OpenQP 1.3)
 
@@ -117,8 +115,9 @@ the `[nac] states` + `[properties]nac=nac` form and writes
 
 - `mrsf_ssc` (runtype=ssc) is the standalone SOC+SSC state-interaction entry
   point; it computes no derivatives.  `<project>.sscme` (ns*nq*5 rows of
-  `S_index Q_index M V_SQ(cm-1)`) is collapsed over the five M components to
-  one value per declared S-Q pair and returned as `ssc`.
+  `S_index Q_index M Re Im Absolute(cm-1)`) is collapsed over the five M
+  components (using `Absolute`) to one value per declared S-Q pair and
+  returned as `ssc`.
 - `mrsf_all_in_one` (runtype=data, or prop for `nac_type=dcm`) writes
   `[properties] ssc=true`, `nac=nacme` for `nac_type=dcm`, `soc=true` and
   the per-ladder gradient selectors.  `nac=nac` is refused together with
@@ -321,8 +320,8 @@ child runs with `log=/dev/null`; its Hessian/frequency block is read from
   each ladder**, Ms over -1/0/+1, cm-1. Collapsed to one magnitude per
   declared pair, `sqrt(sum Ms Absolute^2)`, in `soc_pair_map` order.
 - `<project>.sscme` — S-Q table: one row per (singlet, quintet, M=-2..+2)
-  with `S_index Q_index M V_SQ(cm-1)`; collapsed over M to one value per
-  declared pair.
+  with `S_index Q_index M Re Im Absolute(cm-1)`; collapsed over M using
+  `Absolute` to one value per declared pair.
 - `opt.xyz`, `opt_status.txt` — optimized geometry and iteration table
   (bare names; ESPF charges are bare too, `espf_<ladder>_<root>`)
 - `<project>.json` — hessian (`hess`), frequencies and normal modes

@@ -79,7 +79,7 @@ TDHF_TEMPLATE = """[tdhf]
 type={td_type}
 nstate={nstate}
 maxit={td_maxit}
-conv={td_converge}{multiplicity_line}{ladder_line}{kernel_line}"""
+conv={td_converge}{multiplicity_line}{ladder_line}"""
 
 # [properties] section. export=true with an empty title gives fixed
 # export file names that the parser reads. selector_line lists the states

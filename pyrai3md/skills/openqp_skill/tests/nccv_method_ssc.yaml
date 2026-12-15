@@ -2,8 +2,8 @@ version: 1.0
 name: nccv_method_ssc_test
 
 # nc-CV MRSF SOC + SSC written with the method spelling instead of the
-# legacy nccv flag.  runtype=ssc publishes <project>.sscme (four columns,
-# S Q M V_SQ cm-1) and the five M components collapse to one S-Q value.
+# legacy nccv flag.  runtype=ssc publishes <project>.sscme (six columns,
+# S Q M Re Im Absolute cm-1) and the five M components collapse to one S-Q value.
 
 input:
   atoms: [O, H, H]
