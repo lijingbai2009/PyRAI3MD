@@ -32,7 +32,9 @@ Tests cover:
   and the default it assumes, and the names it declares are the ones its
   own schema defines;
 - the arithmetic: units x CPUs per unit against this run's CPU count --
-  the local cores or the Slurm allocation the snapshot carries;
+  the local cores or the parent Slurm allocation for local units, and one
+  unit's demand against the child job's allocation for submitted units
+  (the concurrent submission pool only polls Slurm and is not CPU-checked);
 - the refusal: a framework workflow section cannot carry them, because
   it consumes processes rather than threads.
 
@@ -48,6 +50,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from pyrai3md.data.build import build_state
 from pyrai3md.interface.parser import parse_input
@@ -371,10 +374,46 @@ class TestSchedulerResourceArithmetic(_TempInput):
         threaded = _scheduler(build_state(validate(normalize(config))))
         self.assertEqual(threaded._term_workers(), 3)
 
-    def test_local_reference_is_this_machine(self):
+    def _collect_warnings(self, scheduler, runner, units):
+        recorded = []
+        original = scheduler.logger.warning
+        scheduler.logger.warning = (
+            lambda message, *args: recorded.append(
+                message % args if args else message))
+        try:
+            scheduler.validate_resources(runner, units)
+        finally:
+            scheduler.logger.warning = original
+        return recorded
+
+    def _slurm_env(self, **values):
+        """Patch os.environ with only the Slurm CPU keys this test names."""
+        names = ('SLURM_CPUS_ON_NODE', 'SLURM_CPUS_PER_TASK',
+                 'SLURM_NTASKS')
+        clean = {key: value for key, value in os.environ.items()
+                 if key not in names}
+        clean.update(values)
+        return patch.dict(os.environ, clean, clear=True)
+
+    def test_local_reference_is_this_host_without_a_slurm_job(self):
         state = self._orca_state()
-        self.assertEqual(_scheduler(state)._available_cpus('local'),
-                         max(1, os.cpu_count() or 1))
+        with self._slurm_env():
+            expected = (len(os.sched_getaffinity(0))
+                        if hasattr(os, 'sched_getaffinity') else 0)
+            if not expected:
+                expected = max(1, os.cpu_count() or 1)
+            self.assertEqual(_scheduler(state)._available_cpus('local'),
+                             expected)
+
+    def test_local_reference_reads_the_parent_slurm_allocation(self):
+        state = self._orca_state()
+        with self._slurm_env(SLURM_CPUS_ON_NODE='24'):
+            self.assertEqual(_scheduler(state)._available_cpus('local'), 24)
+        with self._slurm_env(SLURM_CPUS_PER_TASK='6', SLURM_NTASKS='2'):
+            self.assertEqual(_scheduler(state)._available_cpus('local'), 12)
+        with self._slurm_env(SLURM_CPUS_PER_TASK='6'):
+            self.assertEqual(_scheduler(state)._available_cpus('local'), 6,
+                             'a batch step without SLURM_NTASKS is one task')
 
     def test_remote_reference_is_the_slurm_allocation(self):
         state = self._orca_state()
@@ -386,36 +425,69 @@ class TestSchedulerResourceArithmetic(_TempInput):
     def test_oversubscription_warns_and_does_not_stop(self):
         state = self._orca_state('  thread: 3\n  nproc: 2\n')
         scheduler = _scheduler(state, multipool=4)
-        recorded = []
-        original = scheduler.logger.warning
-        scheduler.logger.warning = (
-            lambda message, *args: recorded.append(
-                message % args if args else message))
-        try:
-            # 4 units x 6 CPUs = 24 against a machine with 10 cores.
-            scheduler.validate_resources('local', 4)
-        finally:
-            scheduler.logger.warning = original
-        demand = 4 * 6
-        if demand > scheduler._available_cpus('local'):
-            self.assertTrue(
-                any('4 unit(s) x 6 CPU(s) per unit' in line
-                    for line in recorded), recorded)
-        else:  # pragma: no cover - a machine with 24+ cores
-            self.assertEqual(recorded, [])
+        with self._slurm_env(SLURM_CPUS_ON_NODE='8'):
+            recorded = self._collect_warnings(scheduler, 'local', 4)
+        self.assertTrue(
+            any('4 unit(s) x 6 CPU(s) per unit' in line
+                and '8 CPUs available' in line for line in recorded),
+            recorded)
 
     def test_a_request_that_fits_is_silent(self):
-        state = self._orca_state()
+        state = self._orca_state('  thread: 1\n  nproc: 1\n  orca_nproc: 1\n')
         scheduler = _scheduler(state)
-        recorded = []
-        original = scheduler.logger.warning
-        scheduler.logger.warning = (
-            lambda message, *args: recorded.append(
-                message % args if args else message))
-        try:
-            scheduler.validate_resources('local', 1)
-        finally:
-            scheduler.logger.warning = original
+        with self._slurm_env(SLURM_CPUS_ON_NODE='4'):
+            recorded = self._collect_warnings(scheduler, 'local', 1)
+        self.assertEqual(recorded, [])
+
+    def test_local_check_uses_the_parent_job_not_the_child_slurm_section(self):
+        # Inside a Slurm job the allocation is SLURM_CPUS_PER_TASK x
+        # SLURM_NTASKS; the input &SLURM section describes the child jobs a
+        # remote run submits and must not widen the local reference.
+        state = self._orca_state('  thread: 3\n  nproc: 2\n')
+        state.pmd.environment.slurm = {'ntasks': 100, 'cpus_per_task': 1}
+        scheduler = _scheduler(state)
+        with self._slurm_env(SLURM_CPUS_PER_TASK='2', SLURM_NTASKS='2'):
+            recorded = self._collect_warnings(scheduler, 'local', 1)
+        self.assertTrue(
+            any('1 unit(s) x 6 CPU(s) per unit' in line
+                and '4 CPUs available' in line for line in recorded),
+            recorded)
+
+    def test_remote_unit_demand_is_checked_against_its_job_allocation(self):
+        # One submitted unit asks 6 CPUs, its child job gets 2: warn on the
+        # unit-vs-job axis without multiplying the pool into it.
+        state = self._orca_state('  thread: 3\n  nproc: 2\n')
+        state.pmd.environment.slurm = {'ntasks': 1, 'cpus_per_task': 2}
+        scheduler = _scheduler(state, multipool=30)
+        with self._slurm_env(SLURM_CPUS_ON_NODE='64'):
+            recorded = self._collect_warnings(scheduler, 'slurm_run', 30)
+        self.assertEqual(len(recorded), 1, recorded)
+        self.assertIn('1 unit(s) x 6 CPU(s) per unit', recorded[0])
+        self.assertIn('2 CPUs of one submitted Slurm job', recorded[0])
+        self.assertNotIn('30 unit(s)', recorded[0])
+
+    def test_remote_pool_is_not_compared_with_one_job_allocation(self):
+        # The h2 grid case: 30 concurrent submissions, each child job
+        # asking 16 CPUs, one CPU per unit. Nothing is oversubscribed.
+        raw, config = self._load(_TEMP_INPUT.replace(
+            '  basis: sto3g\n', '  basis: sto3g\n  thread: 1\n'))
+        state = build_state(config, raw_config=raw)
+        state.pmd.environment.slurm = {'ntasks': 1, 'cpus_per_task': 16}
+        scheduler = _scheduler(state, multipool=30)
+        with self._slurm_env(SLURM_CPUS_ON_NODE='36'):
+            recorded = self._collect_warnings(scheduler, 'slurm_run', 30)
+        self.assertEqual(recorded, [])
+
+    def test_remote_submission_pool_is_not_cpu_checked(self):
+        # Submission workers mostly poll Slurm; many of them on a small
+        # host are not a CPU oversubscription.
+        raw, config = self._load(_TEMP_INPUT.replace(
+            '  basis: sto3g\n', '  basis: sto3g\n  thread: 1\n'))
+        state = build_state(config, raw_config=raw)
+        state.pmd.environment.slurm = {'ntasks': 1, 'cpus_per_task': 16}
+        scheduler = _scheduler(state, multipool=30)
+        with self._slurm_env(SLURM_CPUS_ON_NODE='2'):
+            recorded = self._collect_warnings(scheduler, 'slurm_run', 30)
         self.assertEqual(recorded, [])
 
 

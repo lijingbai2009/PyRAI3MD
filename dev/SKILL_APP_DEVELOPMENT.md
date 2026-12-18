@@ -707,14 +707,18 @@ framework. The demand is `units x ranks x threads`, where `units` is the
 concurrency the Scheduler actually starts -- the pool size capped by how many
 units are queued, one on the sequential path -- multiplied by
 `composite max_workers` when the term axis runs its backends in a thread pool.
-The reference is what this run may occupy: the local cores, or
-`slurm.ntasks x slurm.cpus_per_task` from the environment snapshot when the
-run submits. Measured on a 10-core machine, an orca run of `thread: 3`,
-`nproc: 2` and `multipool: 4` logs `Parallel request 4 unit(s) x 6 CPU(s) per
-unit of orca_skill = 24 exceeds the 10 CPUs available to this run
-(oversubscribed).` It only warns: oversubscription is allowed, the framework
-resizes nothing on the user's behalf, and no environment variable is invented
-here. The per-skill check that aborted when a thread count exceeded
+The reference depends on where the units run. A local unit shares the CPUs of
+the process that runs it: the parent job's Slurm allocation
+(`SLURM_CPUS_ON_NODE`, else `SLURM_CPUS_PER_TASK x SLURM_NTASKS`) when inside
+one, otherwise the affinity mask / host cores. A submitted unit lands on its
+own Slurm job, so its demand is compared with that child job's allocation from
+the environment snapshot (`slurm.ntasks x slurm.cpus_per_task`); the concurrent
+submission pool only polls Slurm and is not CPU-checked. Measured on a 10-core machine, an
+orca run of `thread: 3`, `nproc: 2` and `multipool: 4` logs `Parallel request
+4 unit(s) x 6 CPU(s) per unit of orca_skill = 24 exceeds the 10 CPUs available
+to this run (oversubscribed).` It only warns: oversubscription is allowed, the
+framework resizes nothing on the user's behalf, and no environment variable is
+invented here. The per-skill check that aborted when a thread count exceeded
 `os.cpu_count()` is gone for the same reason the run-wide floor was: the
 machine that parsed the input is not the machine that runs the job. Criteria
 in `qualification/verification/test_resource_keywords.py`.

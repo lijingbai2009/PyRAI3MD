@@ -50,6 +50,50 @@ from ...kernel.logger import get_logger
 _DECLARATIONS = None
 
 
+def _positive_int(value):
+    """Read a positive integer from an environment/config value.
+
+    Returns
+    -------
+    int
+        The parsed value when it is at least 1, otherwise 0.
+    """
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return number if number > 0 else 0
+
+
+def _host_cpus():
+    """CPUs this process may occupy on the host that runs it.
+
+    Inside a Slurm job the allocation is authoritative: ``SLURM_CPUS_ON_NODE``
+    when Slurm sets it, otherwise ``SLURM_CPUS_PER_TASK`` x ``SLURM_NTASKS``.
+    Outside one, the affinity mask is what a cpuset exposes, and
+    ``os.cpu_count()`` is the final fallback.
+
+    Returns
+    -------
+    int
+        CPU count (>= 1).
+    """
+    cpus_on_node = _positive_int(os.environ.get('SLURM_CPUS_ON_NODE'))
+    if cpus_on_node:
+        return cpus_on_node
+    per_task = _positive_int(os.environ.get('SLURM_CPUS_PER_TASK'))
+    if per_task:
+        ntasks = _positive_int(os.environ.get('SLURM_NTASKS'))
+        return per_task * (ntasks or 1)
+    try:
+        affinity = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        affinity = 0
+    if affinity:
+        return affinity
+    return max(1, os.cpu_count() or 1)
+
+
 def resource_declarations():
     """Return the resource keywords each skill declares.
 
@@ -384,13 +428,37 @@ class Scheduler:
                 best_demand, best_skill = demand, skill_name
         return best_demand, best_skill
 
-    def _available_cpus(self, runner):
-        """CPUs this run may occupy.
+    def _child_slurm_cpus(self):
+        """CPUs one submitted child job is allocated, or None.
 
-        A remote run lands on its Slurm allocation, not on the machine
-        that submitted it, so the allocation from the environment
-        snapshot (`slurm.ntasks` x `slurm.cpus_per_task`) is the
-        reference there. A local run has this machine's cores.
+        Reads the environment snapshot the child's slurm.sh is rendered
+        from (`slurm.ntasks` x `slurm.cpus_per_task`). This describes one
+        submitted job, never the parent allocation or the cluster total.
+
+        Returns
+        -------
+        int or None
+            The child job's CPU allocation, or None when the snapshot
+            does not declare both directives.
+        """
+        environment = getattr(getattr(self.state, 'pmd', None),
+                              'environment', None)
+        slurm = getattr(environment, 'slurm', None) or {}
+        ntasks = _positive_int(slurm.get('ntasks'))
+        per_task = _positive_int(slurm.get('cpus_per_task'))
+        if ntasks and per_task:
+            return ntasks * per_task
+        return None
+
+    def _available_cpus(self, runner):
+        """CPUs one execution context may occupy.
+
+        A submitted unit lands on its own Slurm allocation, so the remote
+        reference is the child job's allocation from the environment
+        snapshot (`slurm.ntasks` x `slurm.cpus_per_task`). A local unit
+        shares the machine/job that runs this process: its Slurm
+        allocation when inside one, otherwise the CPU affinity mask or
+        host count.
 
         Parameters
         ----------
@@ -404,32 +472,37 @@ class Scheduler:
             CPU count (>= 1).
         """
         if runner is not None and runner != 'local':
-            environment = getattr(getattr(self.state, 'pmd', None),
-                                  'environment', None)
-            slurm = getattr(environment, 'slurm', None) or {}
-            try:
-                ntasks = int(slurm.get('ntasks') or 0)
-                per_task = int(slurm.get('cpus_per_task') or 0)
-            except (TypeError, ValueError):
-                ntasks = per_task = 0
-            if ntasks and per_task:
-                return max(1, ntasks * per_task)
-        return max(1, os.cpu_count() or 1)
+            child = self._child_slurm_cpus()
+            if child:
+                return child
+        return _host_cpus()
 
     def validate_resources(self, runner=None, units=1):
-        """Warn when the request exceeds the CPUs this run can occupy.
+        """Warn when the request exceeds the CPUs one execution may occupy.
 
-        Demand is `units x CPUs per unit`. Units is the concurrency the
-        caller actually starts: the pool size on the parallel path
-        (capped by how many units are in flight), 1 on the sequential
-        path. The term axis multiplies it inside every process, because
-        a child may run its backends in a thread pool (`_term_workers`).
-        CPUs per unit come from the skill manifests (`_unit_demand`),
-        never from a framework field: the ``environment.num_thread``
-        this check used to read was unreachable from the input, so it
-        could not fire (#303), and the run-wide floor built on that
-        field was cancelled when the resource keywords moved to
-        `<skill>_thread` / `<skill>_nproc` (#306).
+        Local and submitted runs compare different quantities because they
+        occupy different CPUs:
+
+        - a local runner (`remotetask` off) shares the CPUs of the job that
+          runs this process (its Slurm allocation inside one, otherwise the
+          host's affinity count), so `units x CPUs per unit` is compared
+          with that count;
+        - a submitted runner (`remotetask` on) gives every unit its own
+          Slurm job, so one unit's demand is compared with the child job's
+          allocation from the environment snapshot. The concurrent
+          submission pool only submits and polls Slurm jobs; it does not
+          occupy compute CPUs and is not compared with any CPU count.
+
+        `units` is the concurrency the caller actually starts: the pool
+        size on the parallel path (capped by how many units are in flight),
+        1 on the sequential path. The term axis multiplies the per-unit
+        demand inside every process, because a child may run its backends
+        in a thread pool (`_term_workers`). CPUs per unit come from the
+        skill manifests (`_unit_demand`), never from a framework field:
+        the ``environment.num_thread`` this check used to read was
+        unreachable from the input, so it could not fire (#303), and the
+        run-wide floor built on that field was cancelled when the resource
+        keywords moved to `<skill>_thread` / `<skill>_nproc` (#306).
 
         Oversubscription is allowed and only logged. The machine that
         runs the job is not the one that parsed the input, engines are
@@ -441,17 +514,26 @@ class Scheduler:
             started = max(1, int(units or 1))
         except (TypeError, ValueError):
             started = 1
-        units = started * self._term_workers()
-        total = units * demand
-        available = self._available_cpus(runner)
+        per_unit = demand * self._term_workers()
+        suffix = " of %s" % skill_name if skill_name else ''
+        if runner is not None and runner != 'local':
+            child_cpus = self._child_slurm_cpus()
+            if child_cpus and per_unit > child_cpus:
+                self.logger.warning(
+                    "Parallel request 1 unit(s) x %d CPU(s) per unit%s = %d "
+                    "exceeds the %d CPUs of one submitted Slurm job "
+                    "(oversubscribed)." % (
+                        per_unit, suffix, per_unit, child_cpus))
+            return
+        total = started * per_unit
+        available = _host_cpus()
         if total > available:
             self.logger.warning(
                 "Parallel request %d unit(s) x %d CPU(s) per unit%s = %d "
                 "exceeds the %d CPUs available to this run "
                 "(oversubscribed)." % (
-                    units, demand,
-                    " of %s" % skill_name if skill_name else '',
-                    total, available))
+                    started * self._term_workers(), demand,
+                    suffix, total, available))
 
     def __repr__(self):
         return "Scheduler(workers=%d)" % self._worker_count()
