@@ -285,6 +285,12 @@ def build_context(state, surface, search_section):
     # models go, and what the run is called.
     requirements = surface['query'].scan_requirements(skill_config)
     profile = requirements['profile']
+    members = int(requirements['members'])
+    if members < 1:
+        raise ValueError(
+            "a grid scan trains at least one ensemble member per point; "
+            "the skill resolved members=%d (mult_nn must be >= 1)"
+            % members)
     train_data = str(requirements['train_data'] or '')
     if not train_data or not os.path.isfile(train_data):
         raise ValueError(
@@ -313,9 +319,56 @@ def build_context(state, surface, search_section):
         'model_root': os.path.abspath(os.path.expanduser(root)),
         'title': title or 'NN',
         'train_data': os.path.abspath(train_data),
-        'members': int(requirements['members']),
+        'members': members,
         'role_aliases': dict(surface.get('role_aliases') or {}),
     }
+
+
+def _positive_int(value, default=0):
+    """Read a positive integer from a slurm/context value."""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return number if number > 0 else default
+
+
+def _stamp_runtime_shape(state, context):
+    """Align one grid point's child-job allocation with its training plan.
+
+    A scan varies one hyperparameter set per point and fits it to
+    ``context['members']`` ensemble members (type-1 role with
+    ``mult_nn > 0``). The child Slurm job is therefore allocated one
+    task per member: the snapshot's ``ntasks`` follows that count,
+    overriding a different value the input's slurm section stated
+    without touching the parent state. The point's ``cpus_per_task`` is
+    the CPU budget of each task, so the child script's
+    ``OMP_NUM_THREADS`` export follows it instead of keeping the package
+    default of 1.
+
+    Parameters
+    ----------
+    state : PyRAIState
+        Materialized child state of one point (a copy, never the parent).
+    context : dict
+        Scan context from build_context().
+    """
+    members = _positive_int(context.get('members'))
+    if not members:
+        raise ValueError(
+            "a grid scan needs at least one ensemble member per point; "
+            "got members=%r" % (context.get('members'),))
+    environment = getattr(getattr(state, 'pmd', None), 'environment', None)
+    if environment is None:
+        return
+    slurm = dict(getattr(environment, 'slurm', None) or {})
+    if _positive_int(slurm.get('ntasks')) != members:
+        slurm['ntasks'] = members
+    cpus_per_task = _positive_int(slurm.get('cpus_per_task'), default=1)
+    environment.slurm = slurm
+    exports = dict(getattr(environment, 'environment', None) or {})
+    exports['OMP_NUM_THREADS'] = str(cpus_per_task)
+    environment.environment = exports
 
 
 def point_model_dir(point, context):
@@ -371,4 +424,5 @@ def write_point(state, point, context):
         skill_config['modeldir'] = directory
         skill_config['train_data'] = context['train_data']
         task['capabilities'] = []
+    _stamp_runtime_shape(state, context)
     return directory

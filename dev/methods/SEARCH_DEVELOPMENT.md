@@ -186,6 +186,15 @@ leaves unexpanded (`planning/resolver.py:50-57`).
 
 The parent state is never mutated (`test_grid_plan.py::test_the_parent_state_is_never_touched`).
 
+The child's runtime snapshot is stamped alongside its skill config. A grid
+requires a type-1 role with `mult_nn > 0`, and `query.scan_requirements`
+resolves that `members` count; one point trains that many ensemble members, so
+the child Slurm job's `ntasks` is set to `members` (overriding a different
+value from the input's `slurm` section in the child copy only). The point's
+`cpus_per_task` is each task's CPU budget, so the child script's
+`OMP_NUM_THREADS` export is set to that number instead of the package default
+1.
+
 ### 4.1 Point keys and directories
 
 A point's key is its values rendered in keyword order and joined by `~`:

@@ -280,6 +280,64 @@ class TestWritePoint(unittest.TestCase):
         self.assertFalse(os.path.isdir(
             os.path.join(self.dir, 'grid', 'NN-grid_unit-depth=2')))
 
+    def test_a_scan_without_an_ensemble_member_is_refused(self):
+        state = _nn_task(train_data=self.data, mult_nn=-1)
+        with self.assertRaises(ValueError) as caught:
+            self._context(state)
+        self.assertIn('members', str(caught.exception))
+
+    def _slurm_state(self, ntasks=16, cpus_per_task=4, mult_nn=3):
+        state = _nn_task(train_data=self.data, mult_nn=mult_nn)
+        state.pmd.environment.slurm = {
+            'ntasks': ntasks, 'cpus_per_task': cpus_per_task,
+            'time': '1:00:00'}
+        state.pmd.environment.environment = {
+            'OMP_NUM_THREADS': '1', 'MPI_NP': '1'}
+        return state
+
+    def test_a_point_child_job_aligns_ntasks_with_the_ensemble(self):
+        state = self._slurm_state(ntasks=16, cpus_per_task=4, mult_nn=3)
+        unit, _ = self._stamp({'depth': 2}, context=self._context(state),
+                              state=state)
+        child = unit['state']
+        self.assertEqual(3, child.pmd.environment.slurm['ntasks'])
+        self.assertEqual(4, child.pmd.environment.slurm['cpus_per_task'])
+        self.assertEqual('4',
+                         child.pmd.environment.environment['OMP_NUM_THREADS'])
+        self.assertEqual('1',
+                         child.pmd.environment.environment['MPI_NP'])
+        self.assertEqual(16, state.pmd.environment.slurm['ntasks'])
+        self.assertEqual('1',
+                         state.pmd.environment.environment['OMP_NUM_THREADS'])
+
+    def test_the_point_slurm_script_carries_the_aligned_shape(self):
+        import importlib
+        from types import SimpleNamespace
+        state = self._slurm_state(ntasks=16, cpus_per_task=4, mult_nn=3)
+        unit, _ = self._stamp({'depth': 2}, context=self._context(state),
+                              state=state)
+        slurm_run = importlib.import_module(
+            'pyrai3md.workflow.dispatch.slurm_run')
+        manager = SimpleNamespace(
+            runtime_name=lambda idx: 'grid_runtime_%d' % idx)
+        script = slurm_run._build_script(unit['state'], manager, 1)
+        self.assertIn('#SBATCH --ntasks=3', script)
+        self.assertIn('#SBATCH --cpus-per-task=4', script)
+        self.assertIn('export OMP_NUM_THREADS=4', script)
+        self.assertNotIn('export OMP_NUM_THREADS=1', script)
+
+    def test_matching_ntasks_is_kept_and_missing_cpus_defaults_omp_to_one(self):
+        state = _nn_task(train_data=self.data, mult_nn=2)
+        state.pmd.environment.slurm = {'ntasks': 2}
+        state.pmd.environment.environment = {'OMP_NUM_THREADS': '1'}
+        unit, _ = self._stamp({'depth': 2}, context=self._context(state),
+                              state=state)
+        child = unit['state']
+        self.assertEqual(2, child.pmd.environment.slurm['ntasks'])
+        self.assertNotIn('cpus_per_task', child.pmd.environment.slurm)
+        self.assertEqual('1',
+                         child.pmd.environment.environment['OMP_NUM_THREADS'])
+
     def test_a_multi_skill_plan_is_refused(self):
         state = _nn_task(train_data=self.data)
         other = dict(state.theory[0])
