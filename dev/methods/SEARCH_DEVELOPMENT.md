@@ -186,6 +186,12 @@ leaves unexpanded (`planning/resolver.py:50-57`).
 
 The parent state is never mutated (`test_grid_plan.py::test_the_parent_state_is_never_touched`).
 
+The parent process initializes no backend: `GridSearch.needs_backends` is
+`False` (as for adaptive sampling), so `execute()` does not construct the
+parent nn_pes backend, does not import TensorFlow for it and creates no
+`tmp_NN_PES` calculation directory; only each grid point's child runtime
+initializes a backend in its own runtime workdir.
+
 The child's runtime snapshot is stamped alongside its skill config. A grid
 requires a type-1 role with `mult_nn > 0`, and `query.scan_requirements`
 resolves that `members` count; one point trains that many ensemble members, so

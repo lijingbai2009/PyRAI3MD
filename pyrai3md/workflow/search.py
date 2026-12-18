@@ -84,6 +84,11 @@ class GridSearch(Workflow):
     name = 'search'
     workflow_kind = 'batch'
 
+    # The parent only plans and dispatches child runtimes; it never
+    # evaluates a task, so it must not initialize a backend (which would
+    # load TensorFlow and create a tmp_NN_PES calculation directory).
+    needs_backends = False
+
     # Every point runs one training through the single-shot path.
     child_jobtype = 'train'
 

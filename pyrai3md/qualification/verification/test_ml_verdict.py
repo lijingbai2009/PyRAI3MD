@@ -247,6 +247,30 @@ class TestRegistration(unittest.TestCase):
 
         self.assertEqual('train', GridSearch.child_jobtype)
 
+    def test_the_scan_parent_does_not_initialize_a_backend(self):
+        from pyrai3md.workflow import execute
+        from pyrai3md.workflow.calculator import Calculator
+        from pyrai3md.workflow.search import GridSearch
+        from pyrai3md.qualification.verification.test_grid_plan import (
+            _nn_task)
+
+        self.assertFalse(GridSearch.needs_backends)
+        state = _nn_task(train_data='')
+        original = Calculator.initialize
+        calls = []
+
+        def refuse(self):
+            calls.append(True)
+            raise AssertionError('the grid parent initialized a backend')
+
+        Calculator.initialize = refuse
+        try:
+            with self.assertRaises(ValueError):
+                execute(state)
+        finally:
+            Calculator.initialize = original
+        self.assertEqual(calls, [])
+
     def test_training_jobtypes_have_their_own_classes(self):
         # The ML jobtypes are workflow nodes of their own now, so their
         # dispatch keywords can be steered from &train / &prediction.
