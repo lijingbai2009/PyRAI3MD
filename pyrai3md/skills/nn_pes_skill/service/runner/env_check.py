@@ -30,14 +30,13 @@ import sys
 
 
 def configure_threads(config):
-    """Publish the serving thread count into the process environment once.
+    """Publish the resolved serving thread count into the process environment.
 
     nn_pes serves in-process TensorFlow. ``predict_thread`` is the serving
-    budget (empty/0 has already been resolved to ``thread`` by the schema);
-    training children get their own ``train_thread`` through
-    ``child_environment`` instead. The environment variables are published
-    before TensorFlow is imported so both its OpenMP-backed kernels and its
-    intra/inter-op pools read the same number.
+    budget, already resolved by the schema from an explicit keyword, the
+    process environment, or the default; writing it here makes an explicit
+    keyword override an inherited environment and keeps the value stable
+    before TensorFlow is imported.
 
     Parameters
     ----------
@@ -47,12 +46,7 @@ def configure_threads(config):
     requested = str(config.environment.predict_thread)
     for key in ('OMP_NUM_THREADS', 'TF_NUM_INTRAOP_THREADS',
                 'TF_NUM_INTEROP_THREADS'):
-        effective = os.environ.setdefault(key, requested)
-        if effective != requested:
-            print('[NN-PES] %s is already %s for this process, so '
-                  'predict_thread=%s is ignored; the thread count is fixed '
-                  'at the first parallel region.' % (key, effective, requested),
-                  file=sys.stderr)
+        os.environ[key] = requested
 
 
 def configure_tensorflow_threads(config):

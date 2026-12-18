@@ -196,6 +196,39 @@ class TestTwoSpellingsFoldToTheMaximum(_TempInput):
                                      'nproc': 2, 'orca_nproc': 5})
         self.assertEqual(folded.environment.nproc, 5)
 
+    def test_nn_pes_thread_keywords_are_left_for_the_skill_runtime(self):
+        text = (
+            'control:\n'
+            '  title: t306_nn_thread\n'
+            '  jobtype: energy\n'
+            '  theory: [nn]\n'
+            'atoms: [C, H]\n'
+            'coordinates:\n'
+            '  - [0.0, 0.0, 0.0]\n'
+            '  - [1.0, 0.0, 0.0]\n'
+            'nn:\n'
+            '  eg_type: 1\n'
+            '  mult_nn: 2\n'
+            '  modeldir: ./nn\n'
+            '  train_data: ./train.json\n'
+        )
+        raw, config = self._load(text)
+        state = build_state(config, raw_config=raw)
+        queued = next(task['config']['skill_config']
+                      for _identity, task in state.iter_tasks())
+        for key in ('thread', 'nn_pes_thread', 'train_thread',
+                    'predict_thread'):
+            self.assertNotIn(key, queued,
+                             'a filled default erases whether the input set '
+                             'the keyword')
+        raw, config = self._load(text.replace(
+            '  mult_nn: 2\n', '  mult_nn: 2\n  thread: 4\n'))
+        state = build_state(config, raw_config=raw)
+        queued = next(task['config']['skill_config']
+                      for _identity, task in state.iter_tasks())
+        self.assertEqual(queued.get('thread'), 4)
+        self.assertNotIn('nn_pes_thread', queued)
+
 
 class TestEverySkillRetiresTheOldNames(unittest.TestCase):
     """Each skill refuses the keywords it used to read."""

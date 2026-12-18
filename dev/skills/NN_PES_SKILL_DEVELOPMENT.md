@@ -252,24 +252,27 @@ Measured timings: 6 epochs × 2 members, 24 geometries → 14.7 s; 20 epochs →
 
 ### 5.1 Threads
 
-The container takes its thread count from the environment, so the skill
-sets it once per process. `service/runner/env_check.configure_threads`
-calls `os.environ.setdefault('OMP_NUM_THREADS', <thread>)` before the
-serving objects are built, and writes a line to stderr when the process
-had already latched a different value -- the same first-wins contract
-OpenMP imposes on `pyscf_skill` (CHANGELOG #302). The slurm arm exports
-the same value in each member's job script, so a submitted member runs
-with the thread count the input asked for rather than whatever the
-submitting shell carried.
+The thread budget is resolved at skill runtime in the order explicit
+keyword > inherited environment variable > default 1. The keywords are
+`thread` and the framework spelling `nn_pes_thread` (largest written value
+wins); when neither is written the skill inherits `OMP_NUM_THREADS`, else
+`TF_NUM_INTRAOP_THREADS`, else `TF_NUM_INTEROP_THREADS`, and falls back to
+1 when no environment value exists. Planning leaves these four thread
+keywords (`thread`, `nn_pes_thread`, `train_thread`, `predict_thread`)
+unfilled (`query.get_runtime_default_keys`), so an omitted keyword stays
+absent and an explicitly written one -- even `thread: 1` -- overrides the
+environment.
 
-The keyword is `thread`, and `nn_pes_thread` is the framework's spelling of
-it; the larger of a pair wins (#306). Two lifetime-specific budgets sit
-beside it: `train_thread` for each training member subprocess and
-`predict_thread` for the serving TensorFlow runtime. Both inherit `thread`
-when empty/0. The training launcher writes `OMP_NUM_THREADS` and the two
-`TF_NUM_*` variables per child; the serving path publishes them and applies
-`tf.config.threading` before the first op, so an MD child can use a
-different count from the fit that produced the model.
+Two lifetime-specific budgets sit beside the base thread: `train_thread`
+for each training member subprocess and `predict_thread` for the serving
+TensorFlow runtime. Both follow the same keyword > environment > default
+rule and inherit the resolved base `thread` when empty/0.
+`service/runner/env_check.configure_threads` writes the resolved serving
+value into `OMP_NUM_THREADS` and both `TF_NUM_*` variables before the
+serving objects are built, so an explicit keyword overrides an inherited
+environment and the default is filled when neither exists; the training
+launcher writes `train_thread` into each member child's environment, and
+the slurm arm exports it in each member's job script.
 
 ### 5.2 What survives a run
 

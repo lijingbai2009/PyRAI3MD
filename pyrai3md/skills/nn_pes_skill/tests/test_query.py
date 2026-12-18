@@ -129,6 +129,11 @@ class TestDefaults(unittest.TestCase):
             self.assertIn(key, FIELD_TO_SUBMODEL,
                           'DEFAULT key %r is not a schema field' % key)
 
+    def test_runtime_default_keys_are_the_thread_budgets(self):
+        self.assertEqual(
+            set(query.get_runtime_default_keys()),
+            {'thread', 'nn_pes_thread', 'train_thread', 'predict_thread'})
+
 
 class TestResolveProfile(unittest.TestCase):
 

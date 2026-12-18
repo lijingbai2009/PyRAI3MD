@@ -24,7 +24,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from .config import (SkillConfig, Config,
+from .config import (SkillConfig, Config, RUNTIME_THREAD_FIELDS,
                      FIELD_TO_SUBMODEL, SUBMODEL_CLASSES)
 
 
@@ -179,10 +179,19 @@ def build_config(raw_config: Any) -> SkillConfig:
     if 'nn_project' in raw_dict and raw_dict['nn_project']:
         filtered['project'] = raw_dict['nn_project']
 
+    # Thread budgets are resolved by the Environment validator (explicit
+    # keyword > environment > default), so an omitted keyword must stay
+    # absent here: pre-filling it would erase that provenance.
+    for field_name in RUNTIME_THREAD_FIELDS:
+        if field_name in filtered and filtered[field_name] in (None, ''):
+            filtered.pop(field_name)
+
     # Fill empty/missing fields with schema non-empty defaults. An
     # explicit False on a bool switch is kept so it is not silently
     # overwritten by its default.
     for field_name, parent_name in FIELD_TO_SUBMODEL.items():
+        if field_name in RUNTIME_THREAD_FIELDS:
+            continue
         sub_cls = SUBMODEL_CLASSES[parent_name]
         field_info = sub_cls.model_fields[field_name]
         # Only a missing or genuinely empty entry is filled. An explicit

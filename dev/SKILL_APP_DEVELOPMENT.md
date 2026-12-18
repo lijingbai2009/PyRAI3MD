@@ -644,7 +644,12 @@ to 1 (`_resolve_resources` in `skills/<name>_skill/schema/config.py`). A
 maximum rather than a precedence, because the framework fills the plain name
 with its default before the task queue is built, so an unwritten `thread` and
 a written `thread: 1` arrive as the same dict; only the skill can still tell
-its caller meant something by the prefixed spelling.
+its caller meant something by the prefixed spelling. A skill can opt its
+thread keywords out of that planning-time fill through
+`query.get_runtime_default_keys()`: nn_pes does this for `thread`,
+`nn_pes_thread`, `train_thread` and `predict_thread` so it can resolve them
+at runtime as explicit keyword > inherited environment (`OMP_NUM_THREADS`,
+then `TF_NUM_*`) > default 1.
 
 The rank count is the one quantity a skill may keep a single name for:
 `openqp_skill` merged `nproc` into `openqp_nproc` (#427), so that skill has no

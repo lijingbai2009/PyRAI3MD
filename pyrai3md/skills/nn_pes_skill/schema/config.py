@@ -21,9 +21,18 @@ appears in the schema, because arrays are not JSON serializable.
 
 """
 
+import os
 from typing import List
 
 from pydantic import BaseModel, Field, model_validator
+
+# Thread budgets resolved at runtime rather than filled by planning: an
+# explicit keyword wins, then the process environment, then DEFAULT.
+RUNTIME_THREAD_FIELDS = ('thread', 'nn_pes_thread', 'train_thread',
+                         'predict_thread')
+
+_THREAD_ENVIRONMENT_KEYS = ('OMP_NUM_THREADS', 'TF_NUM_INTRAOP_THREADS',
+                            'TF_NUM_INTEROP_THREADS')
 
 # Here we define some default values
 DEFAULT = {
@@ -286,23 +295,46 @@ class Environment(BaseModel):
 
     @model_validator(mode='after')
     def _resolve_resources(self):
-        """Fold the two thread spellings into the name this skill reads."""
-        def _larger(*values):
-            numbers = []
-            for value in values:
-                try:
-                    numbers.append(max(1, int(value or 1)))
-                except (TypeError, ValueError):
-                    continue
-            return max(numbers or [1])
+        """Resolve the thread budget by keyword > environment > default.
 
-        self.thread = _larger(self.thread, self.nn_pes_thread)
-        for name in ('train_thread', 'predict_thread'):
+        Only a keyword the input actually set counts as explicit: the
+        skill adapter leaves the four thread fields unfilled so
+        ``model_fields_set`` carries that provenance. An explicit
+        ``thread`` / ``nn_pes_thread`` wins over the process environment
+        (``OMP_NUM_THREADS``, else ``TF_NUM_INTRAOP_THREADS``, else
+        ``TF_NUM_INTEROP_THREADS``); with no keyword the environment is
+        inherited; with neither, the default is one. ``train_thread`` and
+        ``predict_thread`` follow the same rule and fall back to the
+        resolved base ``thread`` when unset.
+        """
+        def _value(name):
             try:
-                value = int(getattr(self, name) or 0)
+                return max(0, int(getattr(self, name) or 0))
             except (TypeError, ValueError):
-                value = 0
-            setattr(self, name, value if value >= 1 else self.thread)
+                return 0
+
+        def _explicit(name):
+            return name in self.model_fields_set and _value(name) >= 1
+
+        explicit_base = [name for name in ('thread', 'nn_pes_thread')
+                         if _explicit(name)]
+        if explicit_base:
+            base = max(_value(name) for name in explicit_base)
+        else:
+            base = 0
+            for key in _THREAD_ENVIRONMENT_KEYS:
+                try:
+                    base = int(os.environ.get(key, '') or 0)
+                except (TypeError, ValueError):
+                    base = 0
+                if base >= 1:
+                    break
+            if base < 1:
+                base = _value('thread') or 1
+        self.thread = base
+        for name in ('train_thread', 'predict_thread'):
+            setattr(self, name,
+                    _value(name) if _explicit(name) else base)
         return self
 
 # Field-to-submodel mapping for flat access routing

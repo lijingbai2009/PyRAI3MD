@@ -599,6 +599,22 @@ def get_defaults():
     return dict(DEFAULT)
 
 
+def get_runtime_default_keys():
+    """Keywords whose defaults are resolved when the skill runs.
+
+    Planning must not pre-fill these keys: the thread budget is resolved
+    as explicit keyword > process environment > default, and a filled
+    default would be indistinguishable from a keyword the input set.
+
+    Returns
+    -------
+    tuple of str
+        Keyword names deferred to the skill runtime.
+    """
+    from .schema.config import RUNTIME_THREAD_FIELDS
+    return tuple(RUNTIME_THREAD_FIELDS)
+
+
 def resolve_profile(method, jobtype, driver='main'):
     """Resolve the calculation profile from method, jobtype and driver.
 

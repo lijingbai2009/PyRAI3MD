@@ -306,7 +306,7 @@ class TestSingleSource(unittest.TestCase):
 
 
 class TestThreadSetting(unittest.TestCase):
-    """The first writer wins inside a process, and says so outside it."""
+    """Thread budget precedence: keyword > environment > default."""
 
     _CODE = (
         "import os\n"
@@ -335,14 +335,20 @@ class TestThreadSetting(unittest.TestCase):
         self.assertEqual(proc.stderr.strip(), '',
                          'nothing was overridden, so nothing is reported')
 
-    def test_an_already_latched_process_keeps_the_first_count(self):
-        # OpenMP reads OMP_NUM_THREADS once, at the first parallel region,
-        # so a later term cannot retune it for the others (#302).
+    def test_a_keyword_overrides_a_preset_environment(self):
         proc = self._probe(2, thread=5)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn('EFFECTIVE=2', proc.stdout)
-        self.assertIn('already 2', proc.stderr)
-        self.assertIn('predict_thread=5', proc.stderr)
+        self.assertIn('EFFECTIVE=5', proc.stdout)
+
+    def test_an_environment_without_a_keyword_is_inherited(self):
+        proc = self._probe(16)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn('EFFECTIVE=16', proc.stdout)
+
+    def test_no_keyword_and_no_environment_defaults_to_one(self):
+        proc = self._probe(None)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn('EFFECTIVE=1', proc.stdout)
 
     def test_the_framework_spelling_reaches_the_same_place(self):
         # `nn_pes_thread` is what the framework forwards; the skill folds

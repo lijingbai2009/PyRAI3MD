@@ -359,9 +359,13 @@ ensemble it fits.
 Environment: `execution_mode` (governs the training arm; serving is always
 in-process), `scratch_path`, `thread`, `train_thread`, `predict_thread`,
 `keep_tmp`, `slurm_*`, `nn_project`. `train_thread` and `predict_thread`
-are independent budgets; empty/0 inherits `thread`. Training gives each
-member subprocess its own `train_thread`; serving sets TensorFlow's
-intra/inter-op pools to `predict_thread`. The sample/model-generation
+are independent budgets; empty/0 inherits `thread`. The thread budget is
+resolved as explicit keyword > inherited environment variable
+(`OMP_NUM_THREADS`, then `TF_NUM_INTRAOP_THREADS` /
+`TF_NUM_INTEROP_THREADS`) > default 1, so a job script's
+`export OMP_NUM_THREADS` is used unless `&NN` sets the keyword. Training
+gives each member subprocess its own `train_thread`; serving sets
+TensorFlow's intra/inter-op pools to `predict_thread`. The sample/model-generation
 keywords and the data source are documented above.
 
 `keep_tmp` clears the calculation directory when the backend is gone, not

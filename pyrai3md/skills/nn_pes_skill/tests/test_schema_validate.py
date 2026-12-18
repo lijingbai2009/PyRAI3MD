@@ -21,7 +21,9 @@ These tests need no TensorFlow.
 
 """
 
+import os
 import unittest
+from unittest.mock import patch
 
 from pyrai3md.skills.nn_pes_skill.schema.adapter import build_config
 from pyrai3md.skills.nn_pes_skill.schema.normalize import normalize
@@ -174,6 +176,71 @@ class TestProfileValidation(unittest.TestCase):
 
 
 class TestEnvironment(unittest.TestCase):
+
+    _THREAD_KEYS = ('OMP_NUM_THREADS', 'TF_NUM_INTRAOP_THREADS',
+                    'TF_NUM_INTEROP_THREADS')
+
+    def _thread_env(self, **values):
+        clean = {key: value for key, value in os.environ.items()
+                 if key not in self._THREAD_KEYS}
+        clean.update(values)
+        return patch.dict(os.environ, clean, clear=True)
+
+    def test_thread_budgets_default_to_one_without_keyword_or_env(self):
+        with self._thread_env():
+            out = config()
+        self.assertEqual(
+            (out.environment.thread, out.environment.train_thread,
+             out.environment.predict_thread), (1, 1, 1))
+
+    def test_an_unset_keyword_inherits_the_environment_budget(self):
+        with self._thread_env(OMP_NUM_THREADS='16'):
+            out = config()
+        self.assertEqual(
+            (out.environment.thread, out.environment.train_thread,
+             out.environment.predict_thread), (16, 16, 16))
+
+    def test_an_explicit_keyword_overrides_the_environment(self):
+        with self._thread_env(OMP_NUM_THREADS='16'):
+            out = config(thread=4)
+        self.assertEqual(
+            (out.environment.thread, out.environment.train_thread,
+             out.environment.predict_thread), (4, 4, 4))
+        with self._thread_env(OMP_NUM_THREADS='16'):
+            out = config(thread=1)
+        self.assertEqual(
+            (out.environment.thread, out.environment.train_thread,
+             out.environment.predict_thread), (1, 1, 1))
+
+    def test_the_framework_spelling_overrides_the_environment(self):
+        with self._thread_env(OMP_NUM_THREADS='16'):
+            out = config(nn_pes_thread=3)
+        self.assertEqual(out.environment.thread, 3)
+        self.assertEqual(out.environment.train_thread, 3)
+        self.assertEqual(out.environment.predict_thread, 3)
+
+    def test_train_thread_overrides_while_predict_inherits_the_base(self):
+        with self._thread_env(OMP_NUM_THREADS='16'):
+            out = config(thread=4, train_thread=2)
+        self.assertEqual(out.environment.thread, 4)
+        self.assertEqual(out.environment.train_thread, 2)
+        self.assertEqual(out.environment.predict_thread, 4)
+
+    def test_tf_environment_is_inherited_when_omp_is_missing(self):
+        with self._thread_env(TF_NUM_INTRAOP_THREADS='8'):
+            out = config()
+        self.assertEqual(out.environment.thread, 8)
+        self.assertEqual(out.environment.train_thread, 8)
+        self.assertEqual(out.environment.predict_thread, 8)
+
+    def test_training_child_environment_follows_the_resolved_budget(self):
+        from pyrai3md.skills.nn_pes_skill.service.nn_pes.nn_pes_src.fit import (
+            child_environment)
+        with self._thread_env(OMP_NUM_THREADS='12'):
+            out = config()
+            env = child_environment(out.environment.train_thread)
+        for key in self._THREAD_KEYS:
+            self.assertEqual(env[key], '12')
 
     def test_execution_mode_is_checked(self):
         with self.assertRaises(ValueError):

@@ -1485,12 +1485,19 @@ def _build_skill_flat_and_submodels(dir_name, merged, driver='main'):
 
     base = skill_module_path(dir_name, '')
 
-    # Step 1: Fill missing/empty fields from skill defaults (via query)
+    # Step 1: Fill missing/empty fields from skill defaults (via query).
+    # A skill may defer some keywords to its runtime environment (nn_pes
+    # resolves its thread budgets by keyword > environment > default);
+    # filling those defaults here would erase whether the input set them.
     skill_query = None
     try:
         skill_query = importlib.import_module(f'{base}.query')
+        get_deferred = getattr(skill_query, 'get_runtime_default_keys', None)
+        deferred = set(get_deferred() or ()) if callable(get_deferred) else set()
         skill_defaults = skill_query.get_defaults()
         for key, val in skill_defaults.items():
+            if key in deferred:
+                continue
             current = merged.get(key)
             if current is None or current == '' or current == []:
                 if val is not None and val != '' and val != []:
