@@ -134,9 +134,9 @@ def _validate_selector_input(data):
             continue
         if level == 1:
             if block2:
-                raise ValueError(
-                    "&%s needs %s 2; with type 1 write one set in &%s"
-                    % (section2, TYPE_FIELDS[token], section))
+                # A type-1 role broadcasts one set to mult_nn members; a
+                # leftover role2 block from a type-2 input is ignored.
+                data[section2] = {}
             if info['training'] and not block:
                 raise ValueError(
                     "%s is 1 but &%s is empty; a training role needs its "

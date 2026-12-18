@@ -50,7 +50,8 @@ internally; `method` and `profile` are not input keywords.
 `e_type` and `eg_type` are alternatives; `g_type` and `eg_type` are
 alternatives; `e_type` and `g_type` may be enabled together, because the
 energy and gradient then come from separate networks. Type 1 uses
-`mult_nn` (default 2); type 2 is mutually exclusive with `mult_nn`, and the
+`mult_nn` (default 2); a role2 block written for a type-1 role is ignored.
+Type 2 is mutually exclusive with `mult_nn`, and the
 two forms cannot be mixed in one run. Serving loads only the roles the
 jobtype asks for, and a requested channel with no enabled producer is
 refused.

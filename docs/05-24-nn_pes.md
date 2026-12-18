@@ -21,7 +21,7 @@ A run selects its networks with five role selectors. Each value is 0 (role off),
 Rules:
 
 - `e_type` and `eg_type` are alternatives; `g_type` and `eg_type` are alternatives. `e_type` and `g_type` may be enabled together, because energy and gradient then come from two separate networks.
-- Type 1 uses `mult_nn` (default 2) and broadcasts one set to every member.
+- Type 1 uses `mult_nn` (default 2) and broadcasts one set to every member. A role2 block written for a type-1 role is ignored.
 - Type 2 defines exactly two members from `role` and `role2`, and is mutually exclusive with `mult_nn`. Type 1 and type 2 roles cannot be mixed in one run.
 - The profile is derived internally from the enabled roles; there is no `profile` or `method` keyword. Serving loads only the roles its jobtype asks for (`energy gradient soc` loads the energy and soc roles; a gradient request with only `e_type` enabled is refused).
 

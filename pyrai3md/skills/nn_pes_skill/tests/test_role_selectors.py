@@ -66,9 +66,27 @@ class TestSelectors(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'write both'):
             config(eg_type=2, mult_nn=0, eg={'epo': '10'})
 
-    def test_type_one_refuses_a_role2_block(self):
-        with self.assertRaisesRegex(ValueError, 'needs eg_type 2'):
-            config(eg_type=1, eg={'epo': '10'}, eg2={'epo': '20'})
+    def test_type_one_ignores_a_role2_block(self):
+        cfg = config(eg_type=1, eg={'epo': '10'}, eg2={'epo': '20'})
+        self.assertEqual(cfg.calculation.profile, 'eg_train')
+        self.assertEqual(cfg.calculation.eg, {'epo': '10'})
+        self.assertEqual(cfg.calculation.eg2, {})
+
+    def test_type_one_ignores_every_role2_block(self):
+        cfg = config(
+            jobtype='energy gradient nac soc',
+            eg_type=1, nac_type=1, soc_type=1,
+            eg={'epo': '10'}, eg2={'epo': '20'},
+            nac={'epo': '10'}, nac2={'epo': '20'},
+            soc={'epo': '10'}, soc2={'epo': '20'},
+        )
+        self.assertEqual(cfg.calculation.eg2, {})
+        self.assertEqual(cfg.calculation.nac2, {})
+        self.assertEqual(cfg.calculation.soc2, {})
+
+    def test_a_role2_block_hidden_in_type_one_is_not_checked(self):
+        cfg = config(eg_type=1, eg={'epo': '10'}, eg2={'nonsense': 1})
+        self.assertEqual(cfg.calculation.eg2, {})
 
     def test_type_one_and_type_two_cannot_mix(self):
         with self.assertRaisesRegex(ValueError, 'cannot be mixed'):
