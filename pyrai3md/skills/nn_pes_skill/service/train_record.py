@@ -79,6 +79,31 @@ CHANNEL_UNITS = {'energy': METRIC_ENERGY_UNIT,
 _MEMBER_PRODUCTS = ('hyper_v%d.json', 'weights_v%d.weights.h5',
                     'scaler_v%d.json', 'fiterr_valid_v%d.npy')
 
+# The timing sidecar a finished training leaves at the model folder root,
+# so a grid scan reading the folder back (retrieve, skipped point) can
+# still report the wall clock the fit took.
+TIMING_FILE = 'train_timing.json'
+
+
+def write_timing(modeldir, wall_seconds):
+    """Record one training run's wall clock in its model folder."""
+    path = os.path.join(modeldir, TIMING_FILE)
+    with open(path, 'w') as handle:
+        json.dump({'wall_seconds': float(wall_seconds)}, handle)
+
+
+def read_timing(modeldir):
+    """Read the wall clock recorded in one model folder, or None."""
+    try:
+        with open(os.path.join(modeldir, TIMING_FILE)) as handle:
+            payload = json.load(handle)
+        value = payload.get('wall_seconds')
+        if value is None:
+            return None
+        return float(value)
+    except (OSError, ValueError, TypeError):
+        return None
+
 
 def metric_units(channels):
     """Return the unit each reported channel is printed in.
@@ -257,6 +282,7 @@ def read_model_dir(modeldir, members):
                      and path_role(name) is not None)
     if not folders:
         return {'errors': {}, 'units': {}, 'complete': False,
+                'wall_seconds': read_timing(root),
                 'incomplete': ['(no ensemble folder)']}
     errors = {}
     incomplete = []
@@ -274,4 +300,5 @@ def read_model_dir(modeldir, members):
             incomplete.append('%s: %s' % (folder, ', '.join(record['missing'])))
     channels = {channel for channels in errors.values() for channel in channels}
     return {'errors': errors, 'units': metric_units(sorted(channels)),
+            'wall_seconds': read_timing(root),
             'complete': not incomplete, 'incomplete': incomplete}

@@ -181,6 +181,45 @@ class TestRecordErrors(unittest.TestCase):
         self.assertEqual('eV', units['energy'])
         self.assertEqual(3.5, wall)
 
+    def test_a_remote_state_dump_carries_its_record_and_wall(self):
+        # A remote child comes back as a Result wrapping the state dump,
+        # whose 'pmd' entry is a plain dict: getattr(pmd, 'results') would
+        # drop the whole record and with it the wall clock.
+        from pyrai3md.data.runtime.result import Result
+
+        payload = {'pmd': {'results': {
+            'train_errors': {'energy_grad': {'energy': [0.1]}},
+            'train_metric_units': {'energy': 'eV'},
+            'train_wall_seconds': 12.5}}}
+        record = point_record(Result(payload))
+        self.assertEqual(12.5, record['train_wall_seconds'])
+        errors, _units, wall = record_errors(record)
+        self.assertEqual([0.1], errors['energy_grad']['energy'])
+        self.assertEqual(12.5, wall)
+
+    def test_the_disk_fallback_reports_the_recorded_wall_clock(self):
+        from pyrai3md.skills.nn_pes_skill.service.train_record import (
+            write_timing)
+
+        directory = os.path.join(tempfile.mkdtemp(prefix='grid_wall_'),
+                                 'NN-wall')
+        self.addCleanup(shutil.rmtree, os.path.dirname(directory), True)
+        _write_folder(os.path.join(directory, 'energy_grad'))
+        write_timing(directory, 7.25)
+        data = os.path.join(os.path.dirname(directory), 'train.json')
+        with open(data, 'w') as handle:
+            json.dump({'natom': 2, 'nstate': 1,
+                       'xyz': [[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]],
+                       'energy': [[-1.0]],
+                       'grad': [[[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]]}, handle)
+        surface = skill_surface(_SKILL)
+        state = _nn_task(train_data=data, mult_nn=1)
+        context = build_context(state, surface,
+                                {'grid_root': os.path.dirname(directory)})
+        point = {'values': {'depth': 1}, 'key': 'depth=1'}
+        row = build_row(point, context, None, directory)
+        self.assertEqual(7.25, row['wall'])
+
 
 class _FolderCase(unittest.TestCase):
     """Shared fixture plumbing for the disk reads."""
@@ -222,7 +261,7 @@ class TestFolderReading(_FolderCase):
         _write_folder(os.path.join(directory, 'energy_grad'))
         self.assertTrue(folder_complete(self.context, directory))
 
-        errors, units, reason = disk_errors(self.context, directory)
+        errors, units, reason, _wall = disk_errors(self.context, directory)
         self.assertEqual('', reason)
         # The stored error is already in the fit's physical units
         # (Hartree, Hartree/Angstrom); only the unit factor applies.
@@ -237,14 +276,14 @@ class TestFolderReading(_FolderCase):
         directory = self._modeldir(point)
         _write_folder(os.path.join(directory, 'energy_grad'), products=[])
         self.assertFalse(folder_complete(self.context, directory))
-        errors, _units, reason = disk_errors(self.context, directory)
+        errors, _units, reason, _wall = disk_errors(self.context, directory)
         self.assertEqual({}, errors)
         self.assertIn('fiterr_valid_v0.npy', reason)
 
     def test_an_absent_folder_reports_the_path(self):
         point = self._point(depth=4)
-        errors, _units, reason = disk_errors(self.context,
-                                             self._modeldir(point))
+        errors, _units, reason, _wall = disk_errors(self.context,
+                                                    self._modeldir(point))
         self.assertIn('no model directory', reason)
 
     def test_the_scaler_spread_does_not_rescale_the_stored_error(self):
@@ -259,7 +298,7 @@ class TestFolderReading(_FolderCase):
                                    'gradient_std': [[[1.0]]]},
                                1: {'energy_std': [[0.5]],
                                    'gradient_std': [[[1.0]]]}})
-        errors, _units, _reason = disk_errors(self.context, directory)
+        errors, _units, _reason, _wall = disk_errors(self.context, directory)
         # The fit inverse-transforms its predictions before storing the
         # error, so the stored value is already physical. The deliberately
         # different per-member spreads (2.0 and 0.5) must not touch it:

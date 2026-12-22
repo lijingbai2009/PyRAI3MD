@@ -416,7 +416,9 @@ class Dispatcher:
         # unit, regardless of the execution location (local vs
         # remote). Single-unit batches keep today's behavior (no
         # identity; a remote single task self-allocates in slurm_run).
-        if len(units) > 1:
+        # A unit that already carries an identity (the grid scan stamps
+        # each point from its plan position) keeps it.
+        if len(units) > 1 and not all(unit.get('runtime_idx') for unit in units):
             self.allocate_runtime_identities(units)
 
         if self.multitask and len(units) > 1:

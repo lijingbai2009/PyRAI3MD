@@ -62,6 +62,8 @@ def point_record(outcome):
         return {}
     pmd = getattr(outcome, 'pmd', None)
     if pmd is not None:
+        if isinstance(pmd, dict):
+            return dict(pmd.get('results') or {})
         return dict(getattr(pmd, 'results', None) or {})
     try:
         data = dict(outcome)
@@ -148,23 +150,24 @@ def disk_errors(context, modeldir):
 
     Returns
     -------
-    tuple(dict, dict, str)
-        (errors, units, reason). The reason is empty when the folder is
-        complete and names what is missing when it is not.
+    tuple(dict, dict, str, float or None)
+        (errors, units, reason, wall seconds). The reason is empty when
+        the folder is complete and names what is missing when it is not.
     """
     record = query_of(context).read_training_record(
         modeldir, members=context['members'])
     if record is None:
-        return {}, {}, 'no model directory at %s' % modeldir
+        return {}, {}, 'no model directory at %s' % modeldir, None
     errors = record.get('errors') or {}
     units = record.get('units') or {}
+    wall = record.get('wall_seconds')
     incomplete = record.get('incomplete') or []
     if not errors:
         return {}, {}, 'no fit error in %s (%s)' % (
-            modeldir, '; '.join(incomplete) or 'no channel reported')
+            modeldir, '; '.join(incomplete) or 'no channel reported'), wall
     if incomplete:
-        return errors, units, 'incomplete: %s' % '; '.join(incomplete)
-    return errors, units, ''
+        return errors, units, 'incomplete: %s' % '; '.join(incomplete), wall
+    return errors, units, '', wall
 
 
 def folder_complete(context, modeldir):
@@ -277,8 +280,7 @@ def build_row(point, context, record=None, modeldir='', failure=''):
     errors, units, wall = record_errors(record or {})
     reason = ''
     if not errors:
-        errors, units, reason = disk_errors(context, modeldir)
-        wall = None
+        errors, units, reason, wall = disk_errors(context, modeldir)
     columns = _flatten(errors)
     if not columns:
         reason = failure or reason or 'no training record in %s' % modeldir

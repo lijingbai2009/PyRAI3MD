@@ -27,7 +27,9 @@ Shenzhen Polytechnic University
 """
 
 from .plan import (build_context, first_skill_name, plan_points,
-                   point_key, point_model_dir, skill_surface, write_point)
+                   point_key, point_model_dir, point_runtime_dir,
+                   point_runtime_index, point_runtime_manager, skill_surface,
+                   write_point)
 from .record import (build_row, folder_complete, format_plan, format_summary,
                      point_failure, point_record, rank_points, skipped_row,
                      write_crashed, write_csv)
@@ -38,6 +40,9 @@ __all__ = [
     'plan_points',
     'point_key',
     'point_model_dir',
+    'point_runtime_dir',
+    'point_runtime_index',
+    'point_runtime_manager',
     'skill_surface',
     'write_point',
     'build_row',

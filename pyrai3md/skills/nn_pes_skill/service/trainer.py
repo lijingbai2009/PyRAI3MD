@@ -48,7 +48,7 @@ from . import trainer_data as data_io
 from .nn_pes.utils.phase import reduced_phase_map
 from .runner import get_train_arm
 from .runner.train_runner import failed_runs, run_training
-from .train_record import CHANNEL_TABLE, metric_units
+from .train_record import CHANNEL_TABLE, metric_units, write_timing
 
 # Section rule of the run log this skill's own log imitates.
 _RULE = '-' * 79
@@ -656,6 +656,7 @@ def run(config, container, calcdir):
                                  for channels in errors.values()
                                  for channel in channels}))
     wall = time.perf_counter() - started
+    write_timing(folder_root, wall)
     prediction_std = (prediction_spread(config, container, _arrays)
                       if int(config.calculation.predict_std) else None)
 

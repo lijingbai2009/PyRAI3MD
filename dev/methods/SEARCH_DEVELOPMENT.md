@@ -211,13 +211,15 @@ from. Two naming schemes are used, for two different jobs:
 
 | Directory | Named by | Why |
 | --- | --- | --- |
-| runtime directory | `nn_pes_skill_runtime_<idx>` (the manager's default) | `RuntimeDirectoryManager` reuses existing indices in ascending order, which is what lets a restarted parent map its batch back onto its previous runtimes (`dispatch/dispatcher.py:418-463`) |
-| model directory | `NN-<title>-<key>` | the durable record of a point: re-derivable from its values alone, so an index reassignment can never cross-wire two points |
+| runtime directory | `nn_pes_skill_runtime_<idx>` (the manager's default), index fixed by the point's position in the plan | each point owns one directory under `grid_root`; the same grid re-derives the same index, so a restarted scan finds its previous work |
+| model directory | `NN-<title>-<key>` inside the point's runtime directory | the durable record of a point: re-derivable from its values alone, so an index reassignment can never cross-wire two points |
 
 `runtime_root()` points the runtimes under `grid_root`, and
-`runtime_isolated_workdir()` is true, so each point's calculation directory
-and skill log stay inside its own runtime directory instead of appending
-into a neighbour's.
+`runtime_isolated_workdir()` is true, so each point's model directory,
+calculation directory and skill log stay inside its own runtime directory
+instead of appending into a neighbour's. `GridSearch.run` stamps that
+runtime identity before stamping the point (plan position + 1), and
+`Dispatcher.dispatch` keeps identities already stamped on a unit.
 
 ---
 
@@ -239,8 +241,9 @@ preference order:
 2. **The folder**, through the skill's own TF-free reader
    (`skills/nn_pes_skill/service/train_record.py`), for `retrieve` and for a
    point whose parent process died: the per-member `fiterr_valid_v<i>.npy`,
-   the `hyper_v<i>.json` that names the model type, and the
-   `scaler_v<i>.json` spread the stored error is multiplied back by. The
+   the `hyper_v<i>.json` that names the model type, the
+   `scaler_v<i>.json` spread the stored error is multiplied back by, and the
+   `train_timing.json` sidecar that carries the wall clock. The
    channel table and the unit names are imported from the same module the
    fit report uses, so a folder read back and a folder reported at the end
    of its own fit cannot disagree.

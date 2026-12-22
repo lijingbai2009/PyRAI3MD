@@ -200,7 +200,7 @@ def plan_points(grid, searchable, query):
     Returns
     -------
     list of dict
-        One entry per point: 'values' and 'key'.
+        One entry per point: 'values', 'key' and 'index' (plan position).
 
     Raises
     ------
@@ -236,9 +236,11 @@ def plan_points(grid, searchable, query):
 
     order = sorted(candidates)
     points = []
-    for combo in itertools.product(*[candidates[key] for key in order]):
+    for index, combo in enumerate(
+            itertools.product(*[candidates[key] for key in order])):
         values = dict(zip(order, combo))
-        points.append({'values': values, 'key': point_key(values)})
+        points.append({'values': values, 'key': point_key(values),
+                       'index': index})
     return points
 
 
@@ -277,6 +279,11 @@ def build_context(state, surface, search_section):
             "this plan queues several skills (%s) and there is no answer "
             "to which one the grid belongs to" % ', '.join(
                 sorted(str(name) for name in names)))
+    skill_name = ''
+    for _category, task in tasks:
+        if task.get('skill_name'):
+            skill_name = str(task['skill_name'])
+            break
     skill_config = (tasks[0][1].get('config') or {}).get('skill_config') or {}
     # The profile, the training mode and the member count are the
     # skill's to resolve (its own keyword names and trainable-profile
@@ -314,6 +321,7 @@ def build_context(state, surface, search_section):
         'searchable': surface['searchable'],
         'targets': surface['targets'],
         'profile': profile,
+        'skill_name': skill_name,
         'sections': target['sections'],
         'channels': target['channels'],
         'model_root': os.path.abspath(os.path.expanduser(root)),
@@ -371,14 +379,41 @@ def _stamp_runtime_shape(state, context):
     environment.environment = exports
 
 
+def point_runtime_index(point):
+    """Runtime index of one point, fixed by its position in the plan.
+
+    The same grid re-derives the same index, so a restarted scan finds a
+    point's runtime directory and the model directory nested inside it.
+    """
+    return int(point.get('index', 0)) + 1
+
+
+def point_runtime_manager(context):
+    """Runtime directory manager used by the scan's point directories."""
+    from ..dispatch.runtime import RuntimeDirectoryManager
+
+    return RuntimeDirectoryManager(
+        skill_name=context.get('skill_name') or 'pyrai3md',
+        root=context['model_root'])
+
+
+def point_runtime_dir(point, context):
+    """Runtime directory of one point inside the scan's grid root."""
+    manager = point_runtime_manager(context)
+    return os.path.abspath(manager.runtime_dir(point_runtime_index(point)))
+
+
 def point_model_dir(point, context):
-    """Model directory of one point, from its key alone.
+    """Model directory of one point, nested in its runtime directory.
 
     The folder name is the skill's (`query.model_dir_name`): renaming a
-    model directory is a change in the skill, not in this planner.
+    model directory is a change in the skill, not in this planner. It lives
+    inside the point's runtime directory so each subtask owns its whole
+    tree under grid_root.
     """
     name = query_of(context).model_dir_name(context['title'], point['key'])
-    return os.path.abspath(os.path.join(context['model_root'], name))
+    return os.path.abspath(os.path.join(
+        point_runtime_dir(point, context), name))
 
 
 def write_point(state, point, context):

@@ -19,7 +19,7 @@ The keywords, default values, and short descriptions are listed below.
 | sort_by | '' | Names the error channel the points are ranked on. Empty takes the first channel the trained profile reports. The default is empty. |
 | sort_stat | max | Chooses the statistic of a point: max ranks by the worst ensemble member and mean by the average over the members. A misspelled value is refused. The… |
 | sort_order | asc | Chooses the order of the ranking: asc puts the smallest error first and desc the largest. The default is asc. |
-| grid_root | ./grid-search | Sets the root directory of the scan. Each point gets one model directory under it, named NN-&lt;title&gt;-&lt;key&gt; after its values, so a restart re-derives… |
+| grid_root | ./grid-search | Sets the root directory of the scan. Each point's runtime directory holds its model directory, named NN-&lt;title&gt;-&lt;key&gt; after its values, so a restart re-derives… |
 | max_grid | 0 | Refuses a scan that expands to more than this many points. A value of 0 states no limit. The default is 0. |
 | multitask | None | Fans the points of the scan out over a local worker pool when true and runs them one at a time in this process when false. Unset leaves the choice to… |
 | remotetask | None | Submits each point as a remote child runtime through the slurm section of the environment when true. Unset leaves the choice to the workflow class… |
@@ -37,7 +37,7 @@ Full descriptions for all available keywords are summarized below.
 
 **sort_order** - Chooses the order of the ranking: asc puts the smallest error first and desc the largest. The default is asc.
 
-**grid_root** - Sets the root directory of the scan. Each point gets one model directory under it, named NN-&lt;title&gt;-&lt;key&gt; after its values, so a restart re-derives the folder rather than guessing it. The default is ./grid-search.
+**grid_root** - Sets the root directory of the scan. Each point gets a runtime directory under it (`<skill>_runtime_<idx>`, fixed by the point's position in the plan) and its model directory, named NN-&lt;title&gt;-&lt;key&gt; after its values, lives inside that runtime directory, so a restart re-derives the folder rather than guessing it. The default is ./grid-search.
 
 **max_grid** - Refuses a scan that expands to more than this many points. A Cartesian product grows quietly, so the limit is a guard against submitting a scan larger than the machine or the account can carry. A value of 0 states no limit. The refusal names the size the grid expanded to and the limit the run declared.
 

@@ -34,8 +34,9 @@ import unittest
 
 from pyrai3md.workflow.dispatch.dispatcher import Dispatcher
 from pyrai3md.workflow.grid.plan import (build_context, first_skill_name,
-                                         plan_points, point_key,
-                                         skill_surface, write_point)
+                                         plan_points, point_key, point_model_dir,
+                                         point_runtime_dir, skill_surface,
+                                         write_point)
 
 _SKILL = 'nn_pes_skill'
 
@@ -193,6 +194,12 @@ class TestPlanPoints(unittest.TestCase):
         self.assertIn("'depth' expects an integer candidate",
                       str(caught.exception))
 
+    def test_each_point_gets_a_stable_plan_index(self):
+        points = plan_points({'depth': [1, 2], 'nn_size': [8, 16]},
+                             self.searchable, self.query)
+        self.assertEqual([0, 1, 2, 3],
+                         [point['index'] for point in points])
+
 
 class TestWritePoint(unittest.TestCase):
     """What one stamped child state carries."""
@@ -262,6 +269,35 @@ class TestWritePoint(unittest.TestCase):
                                     state=_nn_task(train_data=self.data))
         self.assertEqual(dir_a, dir_b)
         self.assertIn('depth=2~nn_size=8', dir_a)
+
+    def test_the_model_directory_sits_inside_the_point_runtime_directory(self):
+        context = self._context()
+        points = plan_points({'depth': [1, 2]}, self.surface['searchable'],
+                             self.surface['query'])
+        for position, point in enumerate(points):
+            directory = point_model_dir(point, context)
+            runtime_dir = point_runtime_dir(point, context)
+            self.assertEqual(runtime_dir, os.path.dirname(directory))
+            self.assertEqual(
+                os.path.join(context['model_root'],
+                             'nn_pes_skill_runtime_%d' % (position + 1)),
+                runtime_dir)
+            self.assertIn(point['key'], os.path.basename(directory))
+
+    def test_write_point_uses_the_nested_model_directory(self):
+        context = self._context()
+        point = plan_points({'depth': [2]}, self.surface['searchable'],
+                            self.surface['query'])[0]
+        state = _nn_task(train_data=self.data)
+        unit = Dispatcher(state=state).materialize_unit({}, 0,
+                                                       child_jobtype='train')
+        directory = write_point(unit['state'], point, context)
+        self.assertEqual(directory, point_model_dir(point, context))
+        self.assertEqual(
+            point_runtime_dir(point, context), os.path.dirname(directory))
+        self.assertEqual(
+            directory,
+            unit['state'].theory[0]['config']['skill_config']['modeldir'])
 
     def test_the_parent_state_is_never_touched(self):
         state = _nn_task(train_data=self.data)

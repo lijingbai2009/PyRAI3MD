@@ -30,8 +30,9 @@ Shenzhen Polytechnic University
 from .base import Workflow
 from .grid import (build_context, build_row, first_skill_name, folder_complete,
                    format_plan, format_summary, plan_points, point_model_dir,
-                   point_failure, point_record, rank_points, skill_surface,
-                   skipped_row, write_point, write_crashed, write_csv)
+                   point_runtime_index, point_runtime_manager, point_failure,
+                   point_record, rank_points, skill_surface, skipped_row,
+                   write_point, write_crashed, write_csv)
 # The scan's child entry is named by module and function so a worker
 # process can resolve it without unpickling the parent.
 _EXECUTOR_MODULE = 'pyrai3md.workflow.search'
@@ -168,6 +169,7 @@ class GridSearch(Workflow):
             else:
                 unit = self.materialize_unit({}, index,
                                              child_jobtype=self.child_jobtype)
+                self._stamp_point_runtime(unit, point, context)
                 write_point(unit['state'], point, context)
                 units.append(unit)
                 queued.append((point, directory))
@@ -205,6 +207,29 @@ class GridSearch(Workflow):
         return state
 
     # ---- Runtime layout ----
+
+    def _stamp_point_runtime(self, unit, point, context):
+        """Give one point the runtime identity its model directory sits in.
+
+        The point's runtime index comes from its position in the plan, so
+        its directory (and the model folder nested inside it) is stable
+        across restarts. The isolated-workdir marks stay the same as any
+        dispatched batch unit: the point's scratch tree lives in the same
+        runtime directory.
+        """
+        manager = point_runtime_manager(context)
+        idx = point_runtime_index(point)
+        workdir = manager.create(idx)
+        unit['runtime_idx'] = manager.runtime_idx(idx)
+        unit['runtime_name'] = manager.runtime_name(idx)
+        unit['runtime_root'] = manager.root
+        unit['runtime_name_format'] = manager.name_format
+        unit['workdir'] = workdir
+        state = unit.get('state')
+        runtime = getattr(state, 'runtime', None)
+        if runtime is not None:
+            runtime.workdir = workdir
+        self._stamp_isolated_workdir(state, workdir)
 
     def runtime_root(self):
         """Put the scan's runtime directories under its grid root.
