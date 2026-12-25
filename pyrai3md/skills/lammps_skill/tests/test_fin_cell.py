@@ -2,10 +2,10 @@
 Unit tests for the fin_cell channel: the cell an engine ended on, back to
 the framework as six cell parameters.
 
-Three things are pinned here. The inverse of the box the skill writes (a
-data file and a dump state *bounding* planes, not the domain's true bounds)
-must return the lattice the engine holds, so a cell that went out and came
-back is the same cell. The second implementation of lattice-to-cell-parameters
+Three things are pinned here. The inverse of the box frame a dump states
+(a dump's BOX BOUNDS carries *bounding* planes, not the domain's true
+bounds) must return the lattice the engine holds, so a cell that went out
+and came back is the same cell. The second implementation of lattice-to-cell-parameters
 that the isolation contract forces into the skill must agree with the
 framework's ``utilities.lattice.matrix_to_cell6`` value for value, because a
 silent divergence between the two would show up as a cell nobody asked for.

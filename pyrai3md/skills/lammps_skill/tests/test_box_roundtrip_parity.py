@@ -22,10 +22,10 @@ negative-tilt endpoints of the anisotropic NPT examples of
 tmp_20260929_091941, which are the shapes no hand-written fixture would have
 picked. What is pinned:
 
-- lattice -> true box -> bounding planes -> lattice round-trips. The engine
-  writes planes (a data file's box lines, a dump's BOX BOUNDS), the
-  framework reads lattices, and the two must be inverses rather than
-  approximations of each other;
+- lattice -> true box -> data-file lines -> lattice round-trips, using the
+  true boxlo/boxhi frame read_data and change_box take;
+- lattice -> bounding planes -> lattice round-trips for the dump frame, the
+  only place the bounding planes appear;
 - the plane span is NOT the axis length when the cell is sheared, so a
   reader that confuses them silently shrinks or grows the box;
 - the resident path's box producer and the data file's box writer are the
@@ -43,8 +43,8 @@ import numpy as np
 import pytest
 
 from ..service.builder.input_builder import (
-    bound_and_tilt_to_lattice, box_to_bound_lines, box_to_bound_numbers,
-    lattice_to_true_box, resolve_live_box)
+    bound_and_tilt_to_lattice, box_to_bound_numbers, box_to_data_lines,
+    lattice_to_true_box, resolve_live_box, true_box_to_lattice)
 
 # The fixture cell (20 water molecules in 8.399091 A, the density the box was
 # equilibrated at), then the shapes the anisotropic runs reached. The last
@@ -73,8 +73,23 @@ LATTICES = {
 }
 
 
-def _round_trip(lattice, origin=(0.0, 0.0, 0.0)):
-    """lattice -> true box -> bounding planes -> lattice."""
+def _data_round_trip(lattice, origin=(0.0, 0.0, 0.0)):
+    """lattice -> true box -> data-file lines -> lattice (read_data frame)."""
+    box = lattice_to_true_box(lattice, *origin)
+    lines = box_to_data_lines(box)
+    bounds = {}
+    for line, axis in zip(lines[:3], 'xyz'):
+        bounds[axis + 'lo'] = float(line.split()[0])
+        bounds[axis + 'hi'] = float(line.split()[1])
+    tilts = {'xy': 0.0, 'xz': 0.0, 'yz': 0.0}
+    if len(lines) > 3:
+        tilts = dict(zip(('xy', 'xz', 'yz'),
+                         (float(token) for token in lines[3].split()[:3])))
+    return true_box_to_lattice(bounds, tilts)
+
+
+def _dump_round_trip(lattice, origin=(0.0, 0.0, 0.0)):
+    """lattice -> true box -> bounding planes -> lattice (dump frame)."""
     box = lattice_to_true_box(lattice, *origin)
     bound = box_to_bound_numbers(box)
     bounds = {key: bound[key] for key in ('xlo', 'xhi', 'ylo', 'yhi',
@@ -86,23 +101,27 @@ def _round_trip(lattice, origin=(0.0, 0.0, 0.0)):
 class TestRoundTripIsExact:
     """A cell that went out to the engine and came back is unchanged."""
 
+    @pytest.mark.parametrize('frame', ('data', 'dump'))
     @pytest.mark.parametrize('name', sorted(LATTICES))
-    def test_a_cell_comes_back_as_the_cell_it_was(self, name):
+    def test_a_cell_comes_back_as_the_cell_it_was(self, name, frame):
         lattice = np.array(LATTICES[name], dtype=np.float64)
-        back = np.array(_round_trip(lattice), dtype=np.float64)
+        trip = _data_round_trip if frame == 'data' else _dump_round_trip
+        back = np.array(trip(lattice), dtype=np.float64)
         assert back.shape == (3, 3)
         assert np.max(np.abs(back - lattice)) < 1e-10, (
             'round trip moved vertices by %.3e A'
             % np.max(np.abs(back - lattice)))
 
+    @pytest.mark.parametrize('frame', ('data', 'dump'))
     @pytest.mark.parametrize('name', sorted(LATTICES))
-    def test_the_metric_survives_the_plane_frame(self, name):
-        # The bounding planes describe the same cell as the vectors, so the
-        # Gram matrix -- which is every distance and angle in the cell --
-        # has to be invariant. This catches a swap of tilt sign or axis that
-        # a coordinate-by-coordinate comparison could still call close.
+    def test_the_metric_survives_the_plane_frame(self, name, frame):
+        # Both frames describe the same cell as the vectors, so the Gram
+        # matrix -- which is every distance and angle in the cell -- has
+        # to be invariant. This catches a swap of tilt sign or axis that a
+        # coordinate-by-coordinate comparison could still call close.
         lattice = np.array(LATTICES[name], dtype=np.float64)
-        back = np.array(_round_trip(lattice), dtype=np.float64)
+        trip = _data_round_trip if frame == 'data' else _dump_round_trip
+        back = np.array(trip(lattice), dtype=np.float64)
         before = lattice.T @ lattice
         after = back.T @ back
         assert np.max(np.abs(after - before)) < 1e-9
@@ -110,10 +129,15 @@ class TestRoundTripIsExact:
     def test_a_box_origin_that_is_not_zero_travels_too(self):
         # The template's lo planes are kept, not reset: a run whose data
         # file starts at xlo = -2 must not be shifted into the origin by
-        # reading its own box back.
+        # reading its own box back. The data-file frame's boxlo shifts
+        # but the lattice rows must come back unchanged.
         lattice = np.array(LATTICES['tilt_negative_xy'], dtype=np.float64)
-        back = np.array(_round_trip(lattice, origin=(-2.0, 3.0, -0.5)))
+        back = np.array(_data_round_trip(lattice,
+                                         origin=(-2.0, 3.0, -0.5)))
         assert np.max(np.abs(back - lattice)) < 1e-10
+        dump = np.array(_dump_round_trip(lattice,
+                                         origin=(-2.0, 3.0, -0.5)))
+        assert np.max(np.abs(dump - lattice)) < 1e-10
 
     def test_the_plane_span_is_not_the_axis_length_under_shear(self):
         # The bounding planes straddle a sheared domain, so their span is
@@ -163,15 +187,22 @@ class TestOneProducerPerFrame:
             'lattice_vector': [list(row) for row in lattice]}))
         live = resolve_live_box(config, (0.0, 0.0, 0.0))
         assert live is not None, 'a periodic cell produced no box'
-        stated = box_to_bound_lines(lattice_to_true_box(lattice, 0.0, 0.0,
+        stated = box_to_data_lines(lattice_to_true_box(lattice, 0.0, 0.0,
                                                        0.0))
         assert [f"{live[key]:.10f}" for key in
                 ('xlo', 'xhi', 'ylo', 'yhi', 'zlo', 'zhi')] == [
                     token for line in stated[:3] for token in
                     line.split()[:2]], name
+        # The live box is the true data-file box, not its bounding planes.
+        box = lattice_to_true_box(lattice, 0.0, 0.0, 0.0)
+        assert [live[key] for key in ('xlo', 'xhi', 'ylo', 'yhi', 'zlo',
+                                      'zhi')] == pytest.approx(
+            [box[key] for key in ('xlo', 'xhi', 'ylo', 'yhi', 'zlo',
+                                  'zhi')])
+        assert live['xhi'] == pytest.approx(lattice[0][0])
         # And the box the engine will be moved to decodes back to the cell
         # the integrator committed.
-        back = np.array(bound_and_tilt_to_lattice(
+        back = np.array(true_box_to_lattice(
             {key: live[key] for key in ('xlo', 'xhi', 'ylo', 'yhi', 'zlo',
                                         'zhi')},
             {key: live[key] for key in ('xy', 'xz', 'yz')}), dtype=np.float64)

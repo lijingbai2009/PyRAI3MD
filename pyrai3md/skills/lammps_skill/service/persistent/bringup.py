@@ -389,7 +389,7 @@ def _data_file_lattice(path):
         When the file states no complete box: a parity priced on a guessed box
         tests the guess.
     """
-    from ..builder.input_builder import bound_and_tilt_to_lattice
+    from ..builder.input_builder import true_box_to_lattice
     bounds, tilts = {}, {'xy': 0.0, 'xz': 0.0, 'yz': 0.0}
     with open(path) as handle:
         lines = handle.read().splitlines()
@@ -408,7 +408,7 @@ def _data_file_lattice(path):
         raise ValueError('%s declares no complete box (missing %s): a parity '
                          'priced on a guessed box tests the guess'
                          % (path, ', '.join(missing)))
-    return bound_and_tilt_to_lattice(bounds, tilts)
+    return true_box_to_lattice(bounds, tilts)
 
 
 def check_variable_cell(report: Report, args) -> None:

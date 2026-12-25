@@ -617,7 +617,7 @@ class TestInitialization:
         # threshold is pinned by giving both the same cell: if either side
         # changes what counts as tilted, one of these two assertions breaks.
         from ..service.builder.input_builder import (
-            box_to_bound_lines, lattice_to_true_box)
+            box_to_data_lines, lattice_to_true_box)
         from ..service.persistent.protocol import TILT_EPSILON
 
         noise = lattice_to_true_box([[10.0, 0.0, 0.0],
@@ -625,12 +625,12 @@ class TestInitialization:
                                      [0.0, 0.0, 10.0]], 0.0, 0.0, 0.0)
         assert abs(noise['xy']) < TILT_EPSILON
         assert not any(line.endswith('xy xz yz')
-                       for line in box_to_bound_lines(noise))
+                       for line in box_to_data_lines(noise))
         sheared = lattice_to_true_box([[10.0, 0.0, 0.0],
                                        [1e-3, 10.0, 0.0],
                                        [0.0, 0.0, 10.0]], 0.0, 0.0, 0.0)
         assert any(line.endswith('xy xz yz')
-                   for line in box_to_bound_lines(sheared))
+                   for line in box_to_data_lines(sheared))
 
     def test_aperiodic_load_does_not_switch_the_domain(self, service):
         _ready(service, pbc=[0, 0, 0])

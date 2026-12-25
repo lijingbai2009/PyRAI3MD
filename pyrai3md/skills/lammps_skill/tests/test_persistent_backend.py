@@ -25,6 +25,7 @@ import socket
 import sys
 import tempfile
 
+import numpy as np
 import pytest
 
 from .. import backend as backend_module
@@ -315,18 +316,80 @@ class TestResidentCalculation:
             evaluate = [op for op in stub.services[0].operations
                         if op['op'] == 'EVALUATE']
             last = evaluate[-1]['box']
-            # The step box is stated the way the data file states it, which
-            # is the frame change_box takes it back in: measured on the
-            # deployment, applying the true bounds instead lands the live
-            # domain one shear short of the cell the subprocess path
-            # computed on (xhi 11 against the file's 12.5 for xy=1.0,
-            # xz=0.5), and the two energies differ from the first tilted
-            # step onwards.
-            assert last['xhi'] == pytest.approx(13.5)
-            assert last['yhi'] == pytest.approx(10.25)
+            # change_box takes the true boxlo/boxhi bounds, the same frame
+            # read_data takes from the data file; sending bounding planes
+            # here is what inflated a tilted box on both paths.
+            assert last['xhi'] == pytest.approx(12.0)
+            assert last['yhi'] == pytest.approx(10.0)
+            assert last['zhi'] == pytest.approx(10.0)
             assert last['xy'] == pytest.approx(1.0)
             assert last['xz'] == pytest.approx(0.5)
             assert last['yz'] == pytest.approx(0.25)
+        finally:
+            backend.close()
+
+    def test_cell_snapshot_folds_continuous_coordinates_into_the_box(
+            self, launch_dir, stub):
+        lattice = [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]
+        backend = self._warm(stub, pbc=[1, 1, 1],
+                             lattice_vector=lattice)
+        try:
+            continuous = [[1.0, 2.0, -0.705537],
+                          [4.0, 5.0, 6.0],
+                          [-0.25, 1.0, 2.0]]
+            image = [[0, 0, -1], [0, 0, 0], [-1, 0, 0]]
+            cell = {'lattice_vector': lattice, 'pbc': [1, 1, 1],
+                    'cell': [], 'volume': 1000.0, 'image': image}
+            backend.calculate(ATOMS, continuous, cell=cell)
+            evaluate = [op for op in stub.services[0].operations
+                        if op['op'] == 'EVALUATE']
+            last = evaluate[-1]
+            sent = np.asarray(last['coordinates'])
+            # The engine gets wrapped coordinates paired with the absolute
+            # counts, so read_data / set atom image never folds them again.
+            assert np.all(sent >= 0.0) and np.all(sent < 10.0)
+            assert last['image'] == image
+            np.testing.assert_allclose(
+                sent + np.asarray(image) @ np.asarray(lattice),
+                continuous, atol=1e-10)
+        finally:
+            backend.close()
+
+    def test_the_data_file_carries_wrapped_coordinates_and_image(
+            self, launch_dir, stub):
+        lattice = [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]
+        backend = self._warm(stub, pbc=[1, 1, 1],
+                             lattice_vector=lattice,
+                             profile='ff_energy')
+        try:
+            continuous = [[1.0, 2.0, -0.705537],
+                          [4.0, 5.0, 6.0],
+                          [-0.25, 1.0, 2.0]]
+            image = [[0, 0, -1], [0, 0, 0], [-1, 0, 0]]
+            cell = {'lattice_vector': lattice, 'pbc': [1, 1, 1],
+                    'cell': [], 'volume': 1000.0, 'image': image}
+            backend._apply_step_inputs(ATOMS, continuous, cell)
+            from ..service.builder import write_data_file
+            write_data_file(backend.config, str(launch_dir))
+            data = (launch_dir / 'LAMMPS.data').read_text().splitlines()
+            rows = []
+            start = next(i for i, line in enumerate(data)
+                         if line.split('#')[0].strip() == 'Atoms')
+            for line in data[start + 2:]:
+                tokens = line.split()
+                if not tokens:
+                    break
+                rows.append(tokens)
+            assert len(rows) == 3
+            coords = np.asarray([[float(value) for value in row[4:7]]
+                                 for row in rows])
+            flags = np.asarray([[int(value) for value in row[7:10]]
+                                for row in rows])
+            assert np.all(coords >= 0.0) and np.all(coords < 10.0)
+            assert flags.tolist() == image
+            np.testing.assert_allclose(
+                coords + flags @ np.asarray(lattice), continuous,
+                atol=1e-8)
         finally:
             backend.close()
 

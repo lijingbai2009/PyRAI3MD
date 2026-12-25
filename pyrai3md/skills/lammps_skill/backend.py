@@ -65,11 +65,13 @@ from .schema.normalize import normalize
 from .schema.validate import validate, is_persistent_enabled
 from .service.workflow import compile_workflow
 from .service.builder import (write_input_file, write_static_input_files,
-                              resolve_live_box)
+                              resolve_live_box, box_to_bound_numbers)
 from .service.builder.ff_model import (FFModelUnsupported, build_ff_model,
                                        load_cached_model, model_path,
                                        read_templates, save_model)
-from .service.builder.input_builder import _resolve_periodic_lattice
+from .service.builder.input_builder import (box_origin_shift,
+                                            wrap_coordinates_to_main_image,
+                                            _resolve_periodic_lattice)
 from .service.builder.qmmm import validate_partition_charges
 from .service.builder.qmmm_energy import write_energy_input_file
 from .service.builder.qmmm_field import (write_field_input_file,
@@ -95,6 +97,7 @@ from .service.persistent.client import PersistentSession
 from .service.persistent.profile import PROFILE_EVERY, StepProfiler
 from .service.persistent.protocol import (
     STARTUP_TIMEOUT_S,
+    TILT_EPSILON,
     LammpsPersistentError,
     LammpsPersistentUnsupported,
     compute_fingerprint,
@@ -222,6 +225,8 @@ class LammpsBackend:
         self._step = 0
         self._natom = int(self.config.natom)
         self._box_origin = None
+        self._origin_inverse = None
+        self._origin_inverse_key = None
         self._paths = None
 
         profile = self.config.calculation.profile
@@ -576,11 +581,12 @@ class LammpsBackend:
                     'the resident LAMMPS backend is closed; a resident '
                     'session is not restartable')
             self._apply_step_inputs(atoms, coordinates, cell)
+            engine_coordinates, engine_image = self._engine_geometry()
             box = resolve_live_box(self.config, self._box_origin)
             self._step += 1
             response = self._session.evaluate(
-                coordinates, box, self._step,
-                image=self.config.system.image, q_qm=env_q)
+                engine_coordinates, box, self._step,
+                image=engine_image, q_qm=env_q)
         raw = response.get('qmmm_raw') or {}
         required = {'pe_a', 'pe_b', 'forces_a', 'forces_b', 'u_gg', 'f_gg'}
         if not required.issubset(raw):
@@ -639,11 +645,12 @@ class LammpsBackend:
                     'the resident LAMMPS backend is closed; a resident '
                     'session is not restartable')
             self._apply_step_inputs(atoms, coordinates, cell)
+            engine_coordinates, engine_image = self._engine_geometry()
             box = resolve_live_box(self.config, self._box_origin)
             self._step += 1
             response = self._session.evaluate(
-                coordinates, box, self._step,
-                image=self.config.system.image,
+                engine_coordinates, box, self._step,
+                image=engine_image,
                 q_qm=q_qm)
         energy = float(response['energy_raw'])
         forces = np.asarray(response['forces_raw'], dtype=np.float64)
@@ -700,8 +707,8 @@ class LammpsBackend:
         with open(os.path.join(self.calcdir, f'{title}.energy'),
                   'w') as handle:
             handle.write(f'{float(energy):.16e}\n')
-        boundary = ('pp' if any(int(flag) for flag in
-                               (self.config.pbc or [])) else 'ff')
+        periodic = any(int(flag) for flag in (self.config.pbc or []))
+        boundary = 'pp' if periodic else 'ff'
         box = box or resolve_live_box(self.config, self._box_origin)
         if box is None:
             # Non-periodic runs have no live box; the data file's bound
@@ -722,12 +729,44 @@ class LammpsBackend:
             str(int(self._step)),
             'ITEM: NUMBER OF ATOMS',
             str(int(self._natom)),
-            f'ITEM: BOX BOUNDS {boundary} {boundary} {boundary}',
-            f"{float(box['xlo']):.16e} {float(box['xhi']):.16e}",
-            f"{float(box['ylo']):.16e} {float(box['yhi']):.16e}",
-            f"{float(box['zlo']):.16e} {float(box['zhi']):.16e}",
-            'ITEM: ATOMS id fx fy fz',
         ]
+        if periodic:
+            # A dump states the bounding planes, not the true box bounds the
+            # live box was moved to; emit the tilt columns when the cell is
+            # sheared so the block is a valid LAMMPS dump frame.
+            bound = box_to_bound_numbers(box)
+            tilted = any(abs(float(bound[key])) > TILT_EPSILON
+                         for key in ('xy', 'xz', 'yz'))
+            names = ['xy', 'xz', 'yz'] if tilted else []
+            lines.append('ITEM: BOX BOUNDS '
+                         + ' '.join(names + [boundary, boundary, boundary]))
+            if tilted:
+                lines.append(f"{float(bound['xlo']):.16e} "
+                             f"{float(bound['xhi']):.16e} "
+                             f"{float(bound['xy']):.16e}")
+                lines.append(f"{float(bound['ylo']):.16e} "
+                             f"{float(bound['yhi']):.16e} "
+                             f"{float(bound['xz']):.16e}")
+                lines.append(f"{float(bound['zlo']):.16e} "
+                             f"{float(bound['zhi']):.16e} "
+                             f"{float(bound['yz']):.16e}")
+            else:
+                lines.append(f"{float(bound['xlo']):.16e} "
+                             f"{float(bound['xhi']):.16e}")
+                lines.append(f"{float(bound['ylo']):.16e} "
+                             f"{float(bound['yhi']):.16e}")
+                lines.append(f"{float(bound['zlo']):.16e} "
+                             f"{float(bound['zhi']):.16e}")
+        else:
+            lines.append(
+                f'ITEM: BOX BOUNDS {boundary} {boundary} {boundary}')
+            lines.append(f"{float(box['xlo']):.16e} "
+                         f"{float(box['xhi']):.16e}")
+            lines.append(f"{float(box['ylo']):.16e} "
+                         f"{float(box['yhi']):.16e}")
+            lines.append(f"{float(box['zlo']):.16e} "
+                         f"{float(box['zhi']):.16e}")
+        lines.append('ITEM: ATOMS id fx fy fz')
         for atom_id, force in enumerate(np.asarray(forces), start=1):
             lines.append(f'{atom_id} ' + ' '.join(
                 f'{float(value):.16e}' for value in force))
@@ -912,7 +951,11 @@ class LammpsBackend:
         atoms : list of str
             Atom symbols.
         coordinates : list of list of float
-            Atomic coordinates in Angstrom, wrapped into the main image.
+            Atomic coordinates in Angstrom. For a periodic snapshot that
+            carries crossing counts this is the framework's continuous
+            (unwrapped) view; the stored `config.system.coordinates` is the
+            wrapped main image paired with the same absolute `image` counts,
+            so the engine never folds the coordinates a second time.
         cell : dict, optional
             Frozen periodic snapshot of this evaluation: the cell that
             belongs to these coordinates plus the crossing counts that say
@@ -937,6 +980,57 @@ class LammpsBackend:
             # meant then and what both execution paths agree on.
             self.config.system.image = [list(row)
                                         for row in (cell.get('image') or [])]
+        image = self.config.system.image
+        if image:
+            lattice = _resolve_periodic_lattice(self.config)
+            if lattice is not None:
+                key = tuple(tuple(float(value) for value in row)
+                            for row in lattice)
+                if key != self._origin_inverse_key:
+                    try:
+                        self._origin_inverse = np.linalg.inv(
+                            np.asarray(lattice, dtype=np.float64))
+                    except (TypeError, ValueError, np.linalg.LinAlgError):
+                        self._origin_inverse = None
+                    self._origin_inverse_key = key
+                if self._origin_inverse is not None:
+                    self.config.system.coordinates = \
+                        wrap_coordinates_to_main_image(
+                            coordinates, image, lattice,
+                            pbc=self.config.system.pbc,
+                            inverse=self._origin_inverse)
+
+    def _engine_geometry(self):
+        """This step's coordinates and image counts in the engine's box frame.
+
+        The stored coordinates are wrapped relative to the framework origin;
+        a data template may keep a non-zero ``xlo/ylo/zlo``, and for such a
+        box they are shifted by whole lattice vectors with the image counts
+        adjusted by the same integers, leaving the continuous position
+        unchanged. With the usual zero origin this is the identity and costs
+        nothing per step.
+        """
+        coordinates = self.config.system.coordinates
+        image = self.config.system.image
+        origin = getattr(self, '_box_origin', None)
+        if not origin or not any(float(value) != 0.0 for value in origin):
+            return coordinates, image
+        lattice = _resolve_periodic_lattice(self.config)
+        if lattice is None:
+            return coordinates, image
+        key = tuple(tuple(float(value) for value in row) for row in lattice)
+        if self._origin_inverse_key != key:
+            try:
+                self._origin_inverse = np.linalg.inv(
+                    np.asarray(lattice, dtype=np.float64))
+            except (TypeError, ValueError, np.linalg.LinAlgError):
+                self._origin_inverse = None
+            self._origin_inverse_key = key
+        if self._origin_inverse is None:
+            return coordinates, image
+        return box_origin_shift(
+            coordinates, image, lattice, self.config.pbc, origin,
+            inverse=self._origin_inverse)
 
     def calculate(self, atoms, coordinates, point_charges=None,
                   target_states=None, cell=None, qmmm_inputs=None):
@@ -1072,13 +1166,14 @@ class LammpsBackend:
                     f'atoms and its resident instance cannot be resized; '
                     f'got {len(coordinates)} coordinates')
 
+            engine_coordinates, engine_image = self._engine_geometry()
             with self._phase('resolve_box'):
                 box = resolve_live_box(self.config, self._box_origin)
             self._step += 1
             with self._phase('session_evaluate'):
                 response = self._session.evaluate(
-                    coordinates, box, self._step,
-                    image=self.config.system.image)
+                    engine_coordinates, box, self._step,
+                    image=engine_image)
 
         with self._phase('format_results'):
             results = format_persistent_results(

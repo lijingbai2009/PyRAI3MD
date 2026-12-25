@@ -358,8 +358,11 @@ contract #142) and writes the per-step copy into the calcdir:
   therefore always matches the coordinates of the same evaluation (the
   `calculate(cell=)` frozen snapshot channel). The
   lower-triangular framework convention maps to `lx/ly/lz` plus the tilt
-  factors `xy = B[1][0]`, `xz = B[2][0]`, `yz = B[2][1]`, written to the
-  LAMMPS bounding-box convention; the tilt line is written self-labelled
+  factors `xy = B[1][0]`, `xz = B[2][0]`, `yz = B[2][1]`; the bound lines
+  carry the true `boxlo`/`boxhi` bounds `read_data` takes (LAMMPS derives
+  the bounding planes itself — writing bounding planes here is what
+  inflated tilted cells on the TMDCNBD/DFCA runs). The tilt line is written
+  self-labelled
   (`'<xy> <xz> <yz> xy xz yz'`, CHANGELOG #223) and both the labelled and
   the bare three-float spellings are detected on read, so a triclinic
   template is rewritten instead of getting a second tilt line. The line is
@@ -1095,14 +1098,14 @@ pydantic, and nothing but the standard library and LAMMPS.
 
 Two extractions keep the paths comparable, and both are load-bearing:
 
-- `lattice_to_true_box()` / `box_to_bound_numbers()` / `box_to_bound_lines()`: the
+- `lattice_to_true_box()` / `box_to_data_lines()` / `resolve_live_box()`: the
   data-file writer and the resident box payload come from one function, so a
   variable-cell step cannot evaluate in a box that differs from the one the cold
-  path would have written. What crosses the socket is the **bounding planes plus
-  the tilt factors** — the numbers a data file states — because that is the frame
-  both `read_data` and `change_box all <axis> final` take, and `extract_box()`
-  echoes them back unchanged. The true bounds would have put a tilted cell one
-  shear off the subprocess path's domain.
+  path would have written. What crosses the socket is the **true boxlo/boxhi
+  plus the tilt factors**, the frame both `read_data` and
+  `change_box all <axis> final` take (and what `extract_box()` returns).
+  `box_to_bound_numbers()` / `bound_and_tilt_to_lattice()` are the separate
+  dump `ITEM: BOX BOUNDS` bounding-plane frame, not the data-file frame.
 - `build_script_head()` / `build_step_tail(files=)`: INIT loads the same script
   text the subprocess path writes; `files=False` is the same sequence minus the
   lines naming an output file. `tests/test_input_builder_golden.py` freezes the
@@ -1560,9 +1563,13 @@ person to touch this path will otherwise propose them again.
 ### 11.12 Periodic images, the cell coupling, and what a step costs
 
 The framework integrates and the skill answers one single point per step, so the
-geometry that arrives at each step is the framework's own: wrapped into the main
-image, with the cell that belongs to it. Three things follow from that, all
-settled in this round.
+geometry that arrives at each step is the framework's own snapshot: for a
+periodic run with crossings that is the continuous view (`wrapped + image @
+cell`), paired with the cell that belongs to it. The backend folds it back to
+the main image before any engine I/O (one O(N) fractional pass with the cached
+inverse lattice, `frac - floor(frac)`, a no-op when the image is empty), so the
+engine receives in-box coordinates paired with the absolute counts and never
+folds a second time. Three things follow from that, all settled in this round.
 
 **Image flags travel with the coordinates.** A live LAMMPS instance keys its
 unwrapped positions on `x + image * box`, and it keeps the flags of the previous
@@ -1680,7 +1687,8 @@ those can see is a box change that returns the same *numbers* while leaving the
 *atoms* somewhere else -- 11.4's measured conversion gap of
 -19.811016 against -19.760369 kcal/mol is the trace of that. `test_box_roundtrip_parity.py`
 closes the framework half of the question with no engine in the loop: lattice,
-true box, bounding planes, lattice again, on negative-tilt and sheared cells
+true box, data-file lines, lattice again (and the dump bounding-plane round
+trip as the separate frame), on negative-tilt and sheared cells
 including the one `nh_pr` reached, to 1e-10 A, plus the byte-parity between the
 resident box producer and the data-file writer that 11.3 claims. The engine half
 needs an engine, and was run on 2026-09-29 with

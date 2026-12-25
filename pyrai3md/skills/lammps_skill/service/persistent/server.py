@@ -119,8 +119,9 @@ _COMPUTE_VECTOR_ALIASES = (('global', 'vector'), ('global', 1), (0, 1),
 # Operations the service accepts from a client.
 _REQUEST_OPS = (OP_HELLO, OP_INIT, OP_EVALUATE, OP_CLOSE)
 
-# Box numbers in the order both sides agree on, in the frame a data
-# file states them (the bounding planes and the tilt factors).
+# Box numbers in the order both sides agree on, in the frame read_data and
+# change_box take them: the true boxlo/boxhi bounds and the tilt factors.
+# (A dump's BOX BOUNDS is the bounding-plane frame, not this one.)
 _BOX_ORDER = ('xlo', 'xhi', 'ylo', 'yhi', 'zlo', 'zhi', 'xy', 'xz', 'yz')
 
 # The session's phase table, written where the run's other artifacts are.

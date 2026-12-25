@@ -904,20 +904,16 @@ def _degrade_coulomb(model: dict) -> None:
 
 
 def _validate_tilt_box(box: list) -> None:
-    """Reject a triclinic bound set LAMMPS itself would abort on.
+    """Reject a triclinic data-file box LAMMPS would refuse or skew.
 
-    A data file states the *bounding* planes plus the tilts, and
-    LAMMPS turns them into the true box by pulling each plane back by
-    the shear it has to carry::
-
-        xlo = xlo_bound - min(0, xy, xz, xy + xz)
-        xhi = xhi_bound - max(0, xy, xz, xy + xz)
-        ylo = ylo_bound - min(0, yz)   yhi = yhi_bound - max(0, yz)
-
-    A box whose bounding planes are ordered but whose shear is wider
-    than that span has no positive length once LAMMPS applies the
-    inverse, which is the "Triclinic box is invalid" abort. Catching it
-    here names the line instead of surfacing a LAMMPS error later.
+    A data file states the true ``boxlo``/``boxhi`` bounds plus the tilt
+    factors (``read_data`` assigns them directly and computes the bounding
+    planes itself), so the true lengths are ``xhi-xlo``, ``yhi-ylo`` and
+    ``zhi-zlo``. LAMMPS aborts with "Box bounds are invalid or missing"
+    when any of them is non-positive, and warns "Triclinic box skew is
+    large" when ``|xy| > 0.5*Ly`` or ``|xz|+|yz| > 0.5*Lz`` (the box may
+    then be flipped during dynamics). Catching both here names the line
+    instead of surfacing an engine message later.
 
     Parameters
     ----------
@@ -927,7 +923,8 @@ def _validate_tilt_box(box: list) -> None:
     Raises
     ------
     FFModelUnsupported
-        When a resulting true box length is not positive.
+        When a true box length is not positive or the skew exceeds the
+        LAMMPS half-box limit.
     """
     bounds = []
     for line in box[:3]:
@@ -935,19 +932,23 @@ def _validate_tilt_box(box: list) -> None:
         bounds.append((float(tokens[0]), float(tokens[1])))
     tilt_tokens = box[3].split('#')[0].split()[:3]
     xy, xz, yz = (float(token) for token in tilt_tokens)
-
-    x_shifts = (0.0, xy, xz, xy + xz)
-    spans = [
-        (bounds[0][1] - bounds[0][0]) - (max(x_shifts) - min(x_shifts)),
-        (bounds[1][1] - bounds[1][0]) - (max(0.0, yz) - min(0.0, yz)),
-        bounds[2][1] - bounds[2][0],
-    ]
-    for axis, length in zip('xyz', spans):
+    lengths = [bounds[axis][1] - bounds[axis][0] for axis in range(3)]
+    for axis, length in zip('xyz', lengths):
         if length <= 0.0:
             raise FFModelUnsupported(
                 f'triclinic box leaves the {axis} axis with no positive '
-                f'length (got {length!r} after applying the tilt line '
-                f'{box[3]!r}); check the bound lines of the data file')
+                f'length (got {length!r} from the true box bounds of the '
+                f'data file); check the {axis}lo {axis}hi line')
+    if abs(xy) > 0.5 * lengths[1]:
+        raise FFModelUnsupported(
+            f'the xy tilt factor {xy!r} exceeds half the y box length '
+            f'({0.5 * lengths[1]!r}); LAMMPS reports large skew and may '
+            f'flip the box during dynamics')
+    if abs(xz) + abs(yz) > 0.5 * lengths[2]:
+        raise FFModelUnsupported(
+            f'the xz/yz tilt factors ({xz!r}, {yz!r}) exceed half the z '
+            f'box length ({0.5 * lengths[2]!r}); LAMMPS reports large skew '
+            f'and may flip the box during dynamics')
 
 
 def _parse_settings(text: str, config, profile: str):

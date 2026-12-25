@@ -4,9 +4,10 @@ Unit tests for the LAMMPS box arithmetic shared by both execution paths.
 service/builder keeps one producer of box numbers now: the data file the
 subprocess path writes and the box the resident path pushes into a live
 LAMMPS instance both come from lattice_to_true_box. These tests pin that
-producer against the formula the pre-refactor writer used inline, and
-against the LAMMPS read_data bounding-box convention, so a change here
-cannot quietly move one path away from the other.
+producer against the LAMMPS read_data / change_box convention (the true
+boxlo/boxhi bounds) and against the dump bounding-plane frame kept
+separately, so a change here cannot quietly move one path away from the
+other.
 
 These tests do NOT require a LAMMPS installation.
 
@@ -21,6 +22,7 @@ Shenzhen Polytechnic University
 
 import os
 
+import numpy as np
 import pytest
 
 from ..schema.adapter import build_config
@@ -28,8 +30,9 @@ from ..schema.normalize import normalize
 from ..schema.validate import validate
 from ..service.builder import write_data_file
 from ..service.builder.input_builder import (
-    box_to_bound_lines, lattice_to_true_box, parse_template_box_origin,
-    resolve_live_box, write_static_input_files)
+    box_origin_shift, box_to_data_lines, lattice_to_true_box,
+    parse_template_box_origin, resolve_live_box, true_box_to_lattice,
+    wrap_coordinates_to_main_image, write_static_input_files)
 from ..service.workflow import compile_workflow
 
 ATOMS = ['O', 'H', 'H']
@@ -117,58 +120,93 @@ class TestLatticeToTrueBox:
             lattice_to_true_box(lattice, 0.0, 0.0, 0.0)
 
 
-class TestBoundLines:
-    """True bounds render to the bounding planes read_data expects."""
-
-    @staticmethod
-    def _reference(box):
-        """The formula _rewrite_data_box carried before the extraction."""
-        xy, xz, yz = box['xy'], box['xz'], box['yz']
-        return [
-            f"{box['xlo'] + min(0.0, xy, xz, xy + xz):.10f} "
-            f"{box['xhi'] + max(0.0, xy, xz, xy + xz):.10f} xlo xhi",
-            f"{box['ylo'] + min(0.0, yz):.10f} "
-            f"{box['yhi'] + max(0.0, yz):.10f} ylo yhi",
-            f"{box['zlo']:.10f} {box['zhi']:.10f} zlo zhi",
-        ]
+class TestDataLines:
+    """True bounds render directly to the lines read_data takes."""
 
     def test_orthorhombic_writes_three_lines_only(self):
         box = lattice_to_true_box([[10.0, 0.0, 0.0], [0.0, 10.0, 0.0],
                                    [0.0, 0.0, 10.0]], 0.0, 0.0, 0.0)
-        lines = box_to_bound_lines(box)
+        lines = box_to_data_lines(box)
         assert len(lines) == 3
-        assert lines == self._reference(box)
+        assert lines == [
+            '0.0000000000 10.0000000000 xlo xhi',
+            '0.0000000000 10.0000000000 ylo yhi',
+            '0.0000000000 10.0000000000 zlo zhi',
+        ]
 
-    def test_positive_tilt_moves_only_the_far_plane(self):
+    def test_positive_tilt_keeps_the_true_bounds(self):
         box = lattice_to_true_box([[10.0, 0.0, 0.0], [2.0, 10.0, 0.0],
                                    [1.0, 1.0, 10.0]], 0.0, 0.0, 0.0)
-        lines = box_to_bound_lines(box)
-        assert lines[0].split()[0] == '0.0000000000'
-        # x carries the whole shear span (xy + xz = 3), y only yz = 1.
-        assert float(lines[0].split()[1]) == pytest.approx(13.0)
-        assert float(lines[1].split()[1]) == pytest.approx(11.0)
+        lines = box_to_data_lines(box)
+        # read_data takes these as boxlo/boxhi and derives the bounding
+        # planes itself; the shear must not stretch xlo/xhi or ylo/yhi.
+        assert float(lines[0].split()[0]) == pytest.approx(0.0)
+        assert float(lines[0].split()[1]) == pytest.approx(10.0)
+        assert float(lines[1].split()[0]) == pytest.approx(0.0)
+        assert float(lines[1].split()[1]) == pytest.approx(10.0)
         assert lines[3] == '2.0000000000 1.0000000000 1.0000000000 xy xz yz'
 
-    def test_negative_tilt_moves_the_near_plane(self):
+    def test_negative_tilt_does_not_move_the_near_plane(self):
+        # The regression the TMDCNBD/DFCA jobs hit: a negative tilt used to
+        # pull xlo below zero and stretch the box the engine read.
         box = lattice_to_true_box([[10.0, 0.0, 0.0], [-2.0, 10.0, 0.0],
                                    [0.0, 0.0, 10.0]], 0.0, 0.0, 0.0)
-        lines = box_to_bound_lines(box)
-        assert float(lines[0].split()[0]) == pytest.approx(-2.0)
+        lines = box_to_data_lines(box)
+        assert float(lines[0].split()[0]) == pytest.approx(0.0)
         assert float(lines[0].split()[1]) == pytest.approx(10.0)
         assert float(lines[1].split()[0]) == pytest.approx(0.0)
 
-    def test_rendered_lines_match_the_pre_refactor_formula(self):
+    def test_rendered_lines_are_the_true_box_numbers(self):
         for xy, xz, yz in ((2.0, 1.0, 1.0), (-2.0, 1.0, -1.0),
                            (0.0, -3.0, 0.5), (-1.0, -2.0, -3.0)):
             box = lattice_to_true_box(
                 [[10.0, 0.0, 0.0], [xy, 8.0, 0.0], [xz, yz, 6.0]],
                 0.5, 1.5, 2.5)
-            assert box_to_bound_lines(box)[:3] == self._reference(box)
+            lines = box_to_data_lines(box)
+            assert lines[0] == '0.5000000000 10.5000000000 xlo xhi'
+            assert lines[1] == '1.5000000000 9.5000000000 ylo yhi'
+            assert lines[2] == '2.5000000000 8.5000000000 zlo zhi'
+            assert lines[3].split()[3:] == ['xy', 'xz', 'yz']
 
     def test_zero_tilt_stays_orthorhombic(self):
         box = lattice_to_true_box([[10.0, 0.0, 0.0], [1e-12, 8.0, 0.0],
                                    [0.0, 0.0, 6.0]], 0.0, 0.0, 0.0)
-        assert len(box_to_bound_lines(box)) == 3
+        assert len(box_to_data_lines(box)) == 3
+
+    def test_read_data_bounds_keep_the_cell_volume(self):
+        # Decode the written header the way read_data does (true bounds,
+        # no bounding-plane undo) and check the lattice a real LAMMPS run
+        # would store: length and volume must be the framework's, not the
+        # +4.8% inflated box seen on the tilted production jobs.
+        lattice = [[16.033, 0.0, 0.0],
+                   [-2.5, 15.2, 0.0],
+                   [0.7, -0.4, 17.1]]
+        box = lattice_to_true_box(lattice, 0.0, 0.0, 0.0)
+        lines = box_to_data_lines(box)
+        bounds = {}
+        for line, axis in zip(lines[:3], 'xyz'):
+            bounds[axis + 'lo'] = float(line.split()[0])
+            bounds[axis + 'hi'] = float(line.split()[1])
+        tilts = dict(zip(('xy', 'xz', 'yz'),
+                         (float(token) for token in lines[3].split()[:3])))
+        back = np.asarray(true_box_to_lattice(bounds, tilts))
+        assert back[0][0] == pytest.approx(16.033)
+        assert float(np.linalg.det(back)) == pytest.approx(
+            float(np.linalg.det(np.asarray(lattice))))
+        # And the bounding span a dump would print is genuinely larger.
+        assert bounds['xhi'] - bounds['xlo'] == pytest.approx(16.033)
+
+
+    def test_write_data_file_keeps_the_true_tilted_bounds(self,
+                                                         launch_dir):
+        config = _make_config(
+            pbc=[1, 1, 1],
+            lattice_vector=[[10.0, 0.0, 0.0], [-2.0, 10.0, 0.0],
+                            [0.0, 0.0, 10.0]])
+        write_data_file(config, str(launch_dir))
+        text = (launch_dir / 'LAMMPS.data').read_text()
+        assert '0.0000000000 10.0000000000 xlo xhi' in text
+        assert '-2.0000000000 0.0000000000 0.0000000000 xy xz yz' in text
 
 
 class TestTemplateOrigin:
@@ -185,6 +223,47 @@ class TestTemplateOrigin:
         with pytest.raises(RuntimeError, match='x.data'):
             parse_template_box_origin(['0.0 10.0 xlo xhi'], 'x.data')
 
+    def test_nonzero_origin_shifts_atoms_and_counts_together(self,
+                                                             launch_dir):
+        data = DATA
+        for axis in 'xyz':
+            data = data.replace(f'0.0 10.0 {axis}lo {axis}hi',
+                                f'-5.0 5.0 {axis}lo {axis}hi')
+        (launch_dir / 'LAMMPS.data').write_text(data)
+        config = _make_config(
+            pbc=[1, 1, 1],
+            lattice_vector=[[10.0, 0.0, 0.0], [0.0, 10.0, 0.0],
+                            [0.0, 0.0, 10.0]],
+            coordinates=[[9.0, 9.0, 9.0], [1.0, 2.0, 3.0],
+                         [4.0, 4.0, 4.0]])
+        config.system.image = [[0, 0, 0], [1, 0, 0], [0, 0, 0]]
+        write_data_file(config, str(launch_dir))
+        text = (launch_dir / 'LAMMPS.data').read_text()
+        lines = text.splitlines()
+        start = next(i for i, line in enumerate(lines)
+                     if line.split('#')[0].strip() == 'Atoms')
+        rows = []
+        for line in lines[start + 2:]:
+            tokens = line.split()
+            if not tokens:
+                break
+            rows.append(tokens)
+        coords = np.asarray([[float(v) for v in row[4:7]] for row in rows])
+        flags = np.asarray([[int(v) for v in row[7:10]] for row in rows])
+        # Atom 1 at 9 A (relative to origin 0) sits outside the -5..5 box:
+        # it moves to -1 A with its count +1, leaving the continuous
+        # position at 9 A unchanged.
+        assert coords[0] == pytest.approx([-1.0, -1.0, -1.0])
+        assert flags[0].tolist() == [1, 1, 1]
+        assert coords[1] == pytest.approx([1.0, 2.0, 3.0])
+        assert flags[1].tolist() == [1, 0, 0]
+        original = np.asarray([[9.0, 9.0, 9.0], [1.0, 2.0, 3.0],
+                               [4.0, 4.0, 4.0]])
+        counts = np.asarray([[0, 0, 0], [1, 0, 0], [0, 0, 0]])
+        np.testing.assert_allclose(
+            coords + flags @ (np.eye(3) * 10.0),
+            original + counts @ (np.eye(3) * 10.0), atol=1e-8)
+
 
 class TestResolveLiveBox:
     """pbc stays the authority for whether the framework cell applies."""
@@ -200,10 +279,15 @@ class TestResolveLiveBox:
                             [0.5, 0.25, 7.0]])
         box = resolve_live_box(config, (0.0, 0.0, 0.0))
         assert box['xy'] == 1.0 and box['yz'] == 0.25
-        # The planes of a data file, not the true bounds: the shear pulls
-        # x by max(0, xy, xz, xy+xz) and y by max(0, yz).
-        assert box['xhi'] == pytest.approx(13.5)
-        assert box['yhi'] == pytest.approx(9.25)
+        # change_box takes the true boxlo/boxhi bounds, the same numbers
+        # read_data takes from the data file; the engine derives the
+        # bounding planes itself.
+        assert box['xhi'] == pytest.approx(12.0)
+        assert box['yhi'] == pytest.approx(9.0)
+        assert box['zhi'] == pytest.approx(7.0)
+        assert box == lattice_to_true_box(
+            [[12.0, 0.0, 0.0], [1.0, 9.0, 0.0], [0.5, 0.25, 7.0]],
+            0.0, 0.0, 0.0)
 
     def test_the_step_box_is_the_data_file_box(self, launch_dir):
         # One convention, one source: whatever the resident path is told to
@@ -211,8 +295,8 @@ class TestResolveLiveBox:
         lattice = [[12.0, 0.0, 0.0], [1.0, 9.0, 0.0], [0.5, 0.25, 7.0]]
         config = _make_config(pbc=[1, 1, 1], lattice_vector=lattice)
         box = resolve_live_box(config, (0.0, 0.0, 0.0))
-        stated = box_to_bound_lines(lattice_to_true_box(lattice, 0.0, 0.0,
-                                                        0.0))
+        stated = box_to_data_lines(lattice_to_true_box(lattice, 0.0, 0.0,
+                                                       0.0))
         assert [f"{box[key]:.10f}" for key in
                 ('xlo', 'xhi', 'ylo', 'yhi', 'zlo', 'zhi')] == [
                     token for line in stated[:3] for token in line.split()[:2]]
@@ -223,6 +307,78 @@ class TestResolveLiveBox:
         box = resolve_live_box(config, (0.0, 0.0, 0.0))
         assert box['xhi'] == pytest.approx(10.0)
         assert abs(box['xy']) < 1e-9 and abs(box['yz']) < 1e-9
+
+
+class TestCoordinateWrapping:
+    """Main-image folding and template-origin alignment."""
+
+    def test_continuous_view_folds_back_to_the_main_image(self):
+        lattice = np.eye(3) * 10.0
+        image = [[0, 0, -1], [0, 0, 0], [-1, 0, 0]]
+        continuous = [[1.0, 2.0, -0.705537],
+                      [4.0, 5.0, 6.0],
+                      [-0.25, 1.0, 2.0]]
+        wrapped = np.asarray(wrap_coordinates_to_main_image(
+            continuous, image, lattice))
+        assert np.all(wrapped >= 0.0) and np.all(wrapped < 10.0)
+        rebuilt = wrapped + np.asarray(image) @ lattice
+        np.testing.assert_allclose(rebuilt, continuous, atol=1e-10)
+
+    def test_no_image_returns_the_object_unchanged(self):
+        coords = [[1.0, 2.0, 3.0]]
+        lattice = np.eye(3) * 10.0
+        assert wrap_coordinates_to_main_image(coords, [], lattice) is coords
+        assert wrap_coordinates_to_main_image(coords, None, lattice) is coords
+        assert wrap_coordinates_to_main_image(coords, [[1, 0, 0]],
+                                              None) is coords
+
+    def test_an_ndarray_stays_an_ndarray(self):
+        coords = np.asarray([[1.0, 2.0, 3.0]])
+        wrapped = wrap_coordinates_to_main_image(
+            coords, [[0, 0, 0]], np.eye(3) * 10.0)
+        assert isinstance(wrapped, np.ndarray)
+        np.testing.assert_allclose(wrapped, coords, atol=1e-12)
+
+    def test_triclinic_main_image_fold_round_trips(self):
+        lattice = np.asarray([[10.0, 0.0, 0.0],
+                              [1.5, 8.0, 0.0],
+                              [0.5, 0.25, 6.0]])
+        image = np.asarray([[0, 0, -1], [-1, 0, 0], [0, 0, 0]])
+        wrapped = np.asarray([[1.0, 2.0, 1.0],
+                              [9.0, 7.5, 5.5],
+                              [4.0, 3.0, 2.0]])
+        continuous = wrapped + image @ lattice
+        folded = np.asarray(wrap_coordinates_to_main_image(
+            continuous, image.tolist(), lattice.tolist()))
+        frac = folded @ np.linalg.inv(lattice)
+        assert np.all(frac >= 0.0) and np.all(frac < 1.0)
+        np.testing.assert_allclose(
+            folded + image @ lattice, continuous, atol=1e-10)
+
+    def test_zero_origin_shift_is_the_identity(self):
+        coords = [[1.0, 2.0, 3.0]]
+        image = [[0, 0, -1]]
+        lattice = np.eye(3) * 10.0
+        assert box_origin_shift(coords, image, lattice, [1, 1, 1],
+                                (0.0, 0.0, 0.0)) == (coords, image)
+
+    def test_nonzero_origin_moves_the_box_without_moving_the_atoms(self):
+        lattice = np.asarray([[10.0, 0.0, 0.0],
+                              [1.5, 8.0, 0.0],
+                              [0.5, 0.25, 6.0]])
+        origin = (-5.0, -4.0, -3.0)
+        wrapped = np.asarray([[1.0, 2.0, 1.0],
+                              [9.0, 7.5, 5.5]])
+        image = np.asarray([[1, 0, -1], [0, 0, 0]])
+        new_wrapped, new_image = box_origin_shift(
+            wrapped, image, lattice, [1, 1, 1], origin)
+        new_wrapped = np.asarray(new_wrapped)
+        new_image = np.asarray(new_image)
+        frac = (new_wrapped - np.asarray(origin)) @ np.linalg.inv(lattice)
+        assert np.all(frac >= 0.0) and np.all(frac < 1.0)
+        np.testing.assert_allclose(
+            new_wrapped + new_image @ lattice,
+            wrapped + image @ lattice, atol=1e-10)
 
 
 class TestStaticPackage:

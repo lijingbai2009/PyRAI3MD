@@ -759,9 +759,9 @@ class TestRebuildFromCache:
             assert (live / name).read_bytes() == (rebuilt / name).read_bytes()
 
 
-# A tilted box: the bounding planes LAMMPS stores in the data file plus
-# the tilt line. Both spellings are valid, and the resident path has to
-# carry either through the model unchanged.
+# A tilted box: the true boxlo/boxhi bounds the data file carries plus the
+# tilt line. Both spellings are valid, and the resident path has to carry
+# either through the model unchanged.
 TILTED_DATA = DATA.replace(
     '0.0 10.00000000 zlo zhi\n',
     '0.0 10.00000000 zlo zhi\n0.0 0.50000000 0.25000000 xy xz yz\n')
@@ -795,12 +795,23 @@ class TestTriclinicBox:
         assert lines[z_index + 1].split()[3:] == ['xy', 'xz', 'yz']
 
     def test_tilt_wider_than_the_box_is_refused(self, launch_dir):
-        # xlo..xhi spans 10 A while the xy shear alone needs 20 A: the
-        # true x length goes negative, which is LAMMPS's "Triclinic box
-        # is invalid" abort. Say it here, naming the line.
+        # The true y box length is 10 A while |xy| = 20 exceeds half of it;
+        # LAMMPS treats that skew as large and may flip the box during
+        # dynamics. Say it here, naming the line.
         (launch_dir / 'h2o.data').write_text(DATA.replace(
             '0.0 10.00000000 zlo zhi\n',
             '0.0 10.00000000 zlo zhi\n20.0 0.0 0.0 xy xz yz\n'))
+        with pytest.raises(FFModelUnsupported, match='xy tilt'):
+            _model()
+
+    def test_non_positive_true_box_length_is_refused(self, launch_dir):
+        # read_data assigns xlo/xhi directly to boxlo/boxhi and aborts with
+        # "Box bounds are invalid or missing" when xhi <= xlo.
+        (launch_dir / 'h2o.data').write_text(DATA.replace(
+            '0.0 10.00000000 xlo xhi\n',
+            '10.0 0.0 xlo xhi\n').replace(
+                '0.0 10.00000000 zlo zhi\n',
+                '0.0 10.00000000 zlo zhi\n0.0 0.0 0.0 xy xz yz\n'))
         with pytest.raises(FFModelUnsupported, match='x axis'):
             _model()
 

@@ -423,9 +423,12 @@ class TestDataFileBox:
         _build(launch_dir, config, 'ff_energy')
         data = (launch_dir / 'LAMMPS.data').read_text()
         # xy = B[1][0] = 2.0, xz = yz = 0; the line is self-labelled
-        # with the trailing 'xy xz yz' tokens.
+        # with the trailing 'xy xz yz' tokens. The bounds stay the true
+        # 0..10 box (read_data derives the bounding planes itself).
         assert ('2.0000000000 0.0000000000 0.0000000000 xy xz yz'
                 in data)
+        assert '0.0000000000 10.0000000000 xlo xhi' in data
+        assert '0.0000000000 12.0000000000 xlo xhi' not in data
 
     def test_labelled_tilt_template_rewritten_not_duplicated(
             self, launch_dir):

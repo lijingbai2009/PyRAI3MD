@@ -204,12 +204,14 @@ class System(BaseModel):
     volume: float = 0
     # image: (natom, 3) count of cell lengths each atom crossed, handed
     # over with the coordinates by the framework's evaluation snapshot.
-    # coordinates stay the wrapped (main image) values the framework
-    # stores, and LAMMPS keys its own unwrapped positions off this count:
-    # handing it wrapped coordinates while its live instance still holds
-    # the previous step's counts is what makes the two disagree about
-    # where an atom is. Runtime state, never an input keyword; an empty
-    # list reads as "no crossings".
+    # The framework snapshot carries the continuous view when it has
+    # crossings; the backend folds it back onto the main image in one
+    # O(N) fractional pass, so `coordinates` here are the wrapped values
+    # paired with these absolute counts. LAMMPS keys its own
+    # unwrapped positions off this count: handing it wrapped coordinates
+    # while its live instance still holds the previous step's counts is
+    # what makes the two disagree about where an atom is. Runtime state,
+    # never an input keyword; an empty list reads as "no crossings".
     image: List[List[int]] = []
 
 

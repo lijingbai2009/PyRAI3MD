@@ -81,6 +81,8 @@ exactly one state decided by lammps_shake:
 import os
 import re
 
+import numpy as np
+
 from ..persistent.protocol import TILT_EPSILON
 from ..utils import VELOCITY_TO_LAMMPS, output_basename, step_data_files
 from .ff_model import (is_subsystem, model_path, render_data, render_init,
@@ -423,9 +425,11 @@ def lattice_to_true_box(lattice, xlo: float, ylo: float,
     xy plane), whose diagonal is the box length and whose off-diagonal
     elements are LAMMPS's tilt factors. With the origin kept at the
     template's lo planes this gives the numbers LAMMPS stores internally
-    (``boxlo``/``boxhi`` plus ``xy``/``xz``/``yz``); the data file then
-    states the *bounding* planes of the same box, which is what
-    :func:`box_to_bound_lines` derives.
+    (``boxlo``/``boxhi`` plus ``xy``/``xz``/``yz``). A data file states
+    these true bounds directly (``read_data`` assigns them to boxlo/boxhi)
+    and ``change_box <axis> final`` takes them the same way; only a dump's
+    ``ITEM: BOX BOUNDS`` states the enclosing bounding planes, which
+    :func:`box_to_bound_numbers` derives.
 
     Parameters
     ----------
@@ -474,20 +478,15 @@ def lattice_to_true_box(lattice, xlo: float, ylo: float,
 
 
 def box_to_bound_numbers(box: dict) -> dict:
-    """A true box in the frame LAMMPS takes cell numbers in.
+    """A true box in the bounding-plane frame a LAMMPS dump states.
 
-    A data file states the **bounding** planes, so the shear pulls each
-    plane outward: ``xlo_bound = xlo + min(0, xy, xz, xy+xz)`` and
-    ``xhi_bound = xhi + max(0, xy, xz, xy+xz)``, with only ``yz`` shifting
-    y (the read_data convention). The tilt factors travel unchanged.
-
-    The resident path sends these numbers rather than the true ones because
-    that is the frame both of its consumers speak: ``read_data`` for the
-    subprocess path, and ``change_box all <axis> final`` for a live domain,
-    which echoes them back through ``extract_box`` untouched. Measured on
-    23Jun2022u1, applying the true bounds of a tilted cell leaves the domain
-    one shear short of the cell the subprocess path computed on, and the two
-    energies differ by 0.04 kcal/mol at the very first tilted step.
+    A dump's ``ITEM: BOX BOUNDS`` encloses the sheared domain, so the shear
+    pulls each plane outward: ``xlo_bound = xlo + min(0, xy, xz, xy+xz)``
+    and ``xhi_bound = xhi + max(0, xy, xz, xy+xz)``, with only ``yz``
+    shifting y. The tilt factors travel unchanged. This is the frame of
+    :func:`bound_and_tilt_to_lattice` (the inverse used by the dump reader);
+    it is NOT the frame a data file's ``xlo xhi`` lines or ``change_box``
+    take — those carry the true bounds of :func:`lattice_to_true_box`.
 
     Parameters
     ----------
@@ -510,14 +509,15 @@ def box_to_bound_numbers(box: dict) -> dict:
     }
 
 
-def box_to_bound_lines(box: dict) -> list:
+def box_to_data_lines(box: dict) -> list:
     """Render a true box as the lines a LAMMPS data file carries.
 
-    One rendering of :func:`box_to_bound_numbers`, so the file and the
-    resident payload cannot drift apart in their box convention. The
-    labelled tilt line is appended when the box is tilted, which is what
-    makes a triclinic box round-trip through :func:`lattice_to_true_box`
-    and back.
+    ``read_data`` takes the true bounds (``boxlo``/``boxhi`` from the data
+    file are assigned directly and the engine computes the bounding planes
+    itself), so these lines are the numbers of :func:`lattice_to_true_box`
+    unchanged, plus the tilt line. The labelled tilt line is appended when
+    the box is tilted, which is what makes a triclinic box round-trip
+    through :func:`lattice_to_true_box` and back.
 
     Parameters
     ----------
@@ -529,16 +529,15 @@ def box_to_bound_lines(box: dict) -> list:
     list of str
         Three bound lines, plus the 'xy xz yz' line when tilted.
     """
-    bound = box_to_bound_numbers(box)
     lines = [
-        f"{bound['xlo']:.10f} {bound['xhi']:.10f} xlo xhi",
-        f"{bound['ylo']:.10f} {bound['yhi']:.10f} ylo yhi",
-        f"{bound['zlo']:.10f} {bound['zhi']:.10f} zlo zhi",
+        f"{box['xlo']:.10f} {box['xhi']:.10f} xlo xhi",
+        f"{box['ylo']:.10f} {box['yhi']:.10f} ylo yhi",
+        f"{box['zlo']:.10f} {box['zhi']:.10f} zlo zhi",
     ]
     if any(abs(tilt) > TILT_EPSILON
-           for tilt in (bound['xy'], bound['xz'], bound['yz'])):
-        lines.append(f"{bound['xy']:.10f} {bound['xz']:.10f} "
-                     f"{bound['yz']:.10f} xy xz yz")
+           for tilt in (box['xy'], box['xz'], box['yz'])):
+        lines.append(f"{box['xy']:.10f} {box['xz']:.10f} "
+                     f"{box['yz']:.10f} xy xz yz")
     return lines
 
 
@@ -546,12 +545,12 @@ def bound_and_tilt_to_lattice(bounds: dict, tilts: dict) -> list:
     """Recover the framework lattice from a box stated as bounding planes.
 
     Inverse of :func:`lattice_to_true_box` followed by
-    :func:`box_to_bound_numbers`, which is the frame everything LAMMPS
-    *writes* uses: a data file's box lines and a dump's
-    ``ITEM: BOX BOUNDS`` are the planes that enclose the sheared domain, not
-    its true bounds. Pulling the shear back out therefore has to undo exactly
-    the ``min``/``max`` the forward direction applied, and nothing else, so a
-    cell that travelled out to the engine and back arrives unchanged.
+    :func:`box_to_bound_numbers`, which is the frame a dump's
+    ``ITEM: BOX BOUNDS`` uses (and the only place that frame appears: a
+    data file's box lines and ``change_box`` take the true bounds). Pulling
+    the shear back out therefore has to undo exactly the ``min``/``max`` the
+    forward direction applied, and nothing else, so a cell that travelled
+    out to the engine and back arrives unchanged.
 
     This exists because the engine can also *move* the box (``fix npt`` with
     cell degrees of freedom), and the framework needs that final cell back as
@@ -592,6 +591,160 @@ def bound_and_tilt_to_lattice(bounds: dict, tilts: dict) -> list:
     return [[lx, 0.0, 0.0], [xy, ly, 0.0], [xz, yz, lz]]
 
 
+def true_box_to_lattice(bounds: dict, tilts: dict) -> list:
+    """Recover the framework lattice from a data file's true box bounds.
+
+    A data file states the true ``boxlo``/``boxhi`` bounds, so the lattice
+    rows are simply the edge vectors ``A=(xhi-xlo,0,0)``,
+    ``B=(xy,yhi-ylo,0)``, ``C=(xz,yz,zhi-zlo)`` — no bounding-plane undo.
+    """
+    xy = float(tilts.get('xy', 0.0))
+    xz = float(tilts.get('xz', 0.0))
+    yz = float(tilts.get('yz', 0.0))
+    lx = float(bounds['xhi']) - float(bounds['xlo'])
+    ly = float(bounds['yhi']) - float(bounds['ylo'])
+    lz = float(bounds['zhi']) - float(bounds['zlo'])
+    if lx <= 0.0 or ly <= 0.0 or lz <= 0.0:
+        raise RuntimeError(
+            f"LAMMPS: the data-file box bounds {bounds!r} with tilts "
+            f"{tilts!r} do not describe a domain (lengths "
+            f"{lx:.6g} {ly:.6g} {lz:.6g}).")
+    return [[lx, 0.0, 0.0], [xy, ly, 0.0], [xz, yz, lz]]
+
+
+def wrap_coordinates_to_main_image(coordinates, image, lattice, pbc=None,
+                                   inverse=None):
+    """Fold a continuous snapshot view back onto the main image.
+
+    The framework hands the LAMMPS backend the continuous view
+    ``R = wrapped + image @ B`` whenever a periodic snapshot carries
+    crossing counts, while the engine's own convention is the wrapped
+    coordinates plus the same absolute counts. Folding the fractional
+    coordinates back into ``[0, 1)`` recovers that main image without
+    reading the image counts at all: one matrix product with the cached
+    inverse lattice, a floor, and one product back — O(N), no image-list
+    conversion. It is also idempotent for coordinates already in the box.
+
+    No-op (returning the caller's object unchanged) when there is no lattice
+    or the image list is empty, which keeps non-periodic and image-free runs
+    bit-identical to before. An ndarray input returns an ndarray (no list
+    conversion on the hot path); a list input returns a list.
+
+    Parameters
+    ----------
+    coordinates : array-like
+        Handed coordinates, (natom, 3), Angstrom.
+    image : array-like or None
+        (natom, 3) absolute crossing counts; only its emptiness decides
+        whether folding is needed.
+    lattice : array-like or None
+        Lower-triangular (3, 3) lattice rows in Angstrom.
+    pbc : sequence of int, optional
+        Three 0/1 flags; omitted means all axes periodic.
+    inverse : array-like, optional
+        Cached inverse of ``lattice``; computed here when omitted.
+
+    Returns
+    -------
+    array-like
+        Wrapped coordinates when the snapshot carried an image, otherwise
+        the input object unchanged.
+    """
+    if lattice is None or not image:
+        return coordinates
+    try:
+        flags = np.asarray(
+            [int(flag) for flag in (pbc if pbc is not None else (1, 1, 1))],
+            dtype=bool)
+    except (TypeError, ValueError):
+        flags = np.asarray((1, 1, 1), dtype=bool)
+    if flags.size != 3:
+        flags = np.asarray((1, 1, 1), dtype=bool)
+    cell = np.asarray(lattice, dtype=np.float64)
+    coords = np.asarray(coordinates, dtype=np.float64)
+    if (coords.ndim != 2 or coords.shape[1] != 3
+            or cell.shape != (3, 3)):
+        return coordinates
+    try:
+        inv = (np.asarray(inverse, dtype=np.float64) if inverse is not None
+               else np.linalg.inv(cell))
+    except (TypeError, ValueError, np.linalg.LinAlgError):
+        return coordinates
+    frac = coords @ inv
+    if np.any(flags):
+        part = frac[:, flags] - np.floor(frac[:, flags])
+        # numpy's floor can leave a tiny negative input exactly on 1.0;
+        # snap it to 0 so the result stays in the half-open [0, 1) cell.
+        part[part >= 1.0] = 0.0
+        frac[:, flags] = part
+    wrapped = frac @ cell
+    return wrapped if isinstance(coordinates, np.ndarray) else wrapped.tolist()
+
+
+def box_origin_shift(coordinates, image, lattice, pbc, origin,
+                     inverse=None):
+    """Move main-image coordinates into a template box with a non-zero origin.
+
+    The framework lattice's origin is zero, while a data template may keep
+    its own ``(xlo, ylo, zlo)``. For such a template the engine box starts at
+    ``origin``; shifting the wrapped coordinates by whole lattice vectors
+    puts them inside it and adds the same integer to the image counts, so
+    ``wrapped + image @ B`` (the continuous position) is unchanged. With the
+    usual zero origin this is the identity and costs nothing.
+
+    Parameters
+    ----------
+    coordinates : array-like
+        Wrapped coordinates relative to the framework origin, (natom, 3).
+    image : array-like or None
+        (natom, 3) absolute counts paired with ``coordinates``.
+    lattice : array-like or None
+        (3, 3) lattice rows in Angstrom.
+    pbc : sequence of int
+        Three 0/1 periodicity flags; only periodic axes shift.
+    origin : tuple of float
+        Template ``(xlo, ylo, zlo)``.
+    inverse : array-like, optional
+        Cached inverse of ``lattice``; computed here when omitted.
+
+    Returns
+    -------
+    tuple
+        ``(wrapped, image)``; the input objects unchanged on the identity
+        branch.
+    """
+    if lattice is None:
+        return coordinates, image
+    try:
+        offset = np.asarray(origin, dtype=np.float64).reshape(3)
+        flags = np.asarray([int(flag) for flag in (pbc or [])], dtype=bool)
+    except (TypeError, ValueError):
+        return coordinates, image
+    if flags.size != 3 or not np.any(flags) or not np.any(offset):
+        return coordinates, image
+    coords = np.asarray(coordinates, dtype=np.float64)
+    cell = np.asarray(lattice, dtype=np.float64)
+    if (coords.ndim != 2 or coords.shape[1] != 3
+            or cell.shape != (3, 3)):
+        return coordinates, image
+    try:
+        inv = (np.asarray(inverse, dtype=np.float64) if inverse is not None
+               else np.linalg.inv(cell))
+    except (TypeError, ValueError, np.linalg.LinAlgError):
+        return coordinates, image
+    frac = (coords - offset) @ inv
+    shift = np.zeros(coords.shape, dtype=np.int64)
+    shift[:, flags] = np.floor(frac[:, flags]).astype(np.int64)
+    if not np.any(shift):
+        return coordinates, image
+    wrapped = coords - shift @ cell
+    if image is None or len(image) == 0:
+        counts = np.zeros(shift.shape, dtype=np.int64)
+    else:
+        counts = np.asarray(image, dtype=np.int64)
+        if counts.shape != shift.shape:
+            return coordinates, image
+    return wrapped.tolist(), (counts + shift).tolist()
 
 
 def parse_template_box_origin(lines: list, data_template: str = ''):
@@ -715,11 +868,10 @@ def resolve_live_box(config, template_origin) -> dict:
     """This step's box, in the frame the engine takes cell numbers in.
     Shared by the data-file writer and the resident path, so the box a live
     LAMMPS instance is moved to is derived by exactly the same arithmetic
-    the cold path writes into the data file. The numbers are the bounding
-    planes and tilt factors of :func:`box_to_bound_numbers`, not the true
-    bounds: ``change_box`` and ``read_data`` both take the cell in that
-    frame, and a tilted step sent in true bounds lands on a different domain
-    than the subprocess path computes on.
+    the cold path writes into the data file. The numbers are the true bounds
+    and tilt factors of :func:`lattice_to_true_box`: both ``read_data`` and
+    ``change_box all <axis> final`` assign them directly to
+    ``boxlo``/``boxhi`` (the engine derives the bounding planes itself).
 
     Parameters
     ----------
@@ -736,7 +888,7 @@ def resolve_live_box(config, template_origin) -> dict:
     lattice = _resolve_periodic_lattice(config)
     if lattice is None:
         return None
-    return box_to_bound_numbers(lattice_to_true_box(lattice, *template_origin))
+    return lattice_to_true_box(lattice, *template_origin)
 
 
 def _rewrite_data_box(lines, lattice, data_template):
@@ -744,14 +896,17 @@ def _rewrite_data_box(lines, lattice, data_template):
 
     Keeps the template's lo origin and sets hi = lo + length, so the
     box follows the current cell (a variable-cell NPT step resizes the
-    box instead of keeping the stale template size). Triclinic tilt
-    factors (xy, xz, yz) are written to the LAMMPS bounding-box
-    convention; the 'xy xz yz' line is inserted after 'zlo zhi' when
-    the cell is tilted and dropped when it becomes orthorhombic.
+    box instead of keeping the stale template size). The lines carry the
+    true ``boxlo``/``boxhi`` bounds plus the tilt factors; the
+    'xy xz yz' line is inserted after 'zlo zhi' when the cell is tilted
+    and dropped when it becomes orthorhombic.
+
+    Returns the template origin ``(xlo, ylo, zlo)`` so the caller can align
+    the coordinates with the same box without parsing it again.
     """
     origin, box_idx = parse_template_box_origin(lines, data_template)
     box = lattice_to_true_box(lattice, *origin)
-    rendered = box_to_bound_lines(box)
+    rendered = box_to_data_lines(box)
 
     lines[box_idx['xlo xhi'][0]] = rendered[0]
     lines[box_idx['ylo yhi'][0]] = rendered[1]
@@ -780,7 +935,7 @@ def _rewrite_data_box(lines, lattice, data_template):
             lines.insert(zline + 1, rendered[3])
     elif tilt_idx is not None:
         lines.pop(tilt_idx)
-    return lines
+    return origin
 
 
 def _atom_coord_start(tokens, style, line, data_template):
@@ -965,19 +1120,22 @@ def write_data_file(config: dict, calcdir: str, model=None):
       rebuilt from the framework lattice_vector, keeping the template's
       lo origin and following the current cell (so a variable-cell NPT
       step resizes the box instead of keeping the stale template size).
-      Triclinic tilt factors are written to the LAMMPS bounding-box
-      convention. A non-periodic run keeps the template box, except for a
-      subsystem (`model['selection']`), which is given the fixed container
-      :func:`_subsystem_box` describes.
+      The lines carry the true ``boxlo``/``boxhi`` bounds plus the tilt
+      factors, which is what ``read_data`` takes. A non-periodic run keeps
+      the template box, except for a subsystem (`model['selection']`),
+      which is given the fixed container :func:`_subsystem_box` describes.
     - Coordinates: each Atoms line is updated by atom id (id-1 is the
       framework index), replacing only the coordinate columns. The
-      atom_style is read from the Atoms header comment when present;
-      otherwise the coordinate columns are resolved by a heuristic that
-      preserves any trailing image flags. id/mol/type/charge columns are
-      preserved. A periodic run also carries the three trailing image
-      columns, written from this step's snapshot (added when the template
-      has none), so the engine is told which image each atom sits in
-      rather than inferring it from box containment.
+      coordinates are the wrapped main-image values; for a template whose
+      box origin is non-zero they are shifted into that box with the image
+      counts adjusted by the same lattice vectors, so ``wrapped + image @ B``
+      stays the continuous position. The atom_style is read from the Atoms
+      header comment when present; otherwise the coordinate columns are
+      resolved by a heuristic that preserves any trailing image flags.
+      id/mol/type/charge columns are preserved. A periodic run also carries
+      the three trailing image columns, written from this step's snapshot
+      (added when the template has none), so the engine is told which image
+      each atom sits in rather than inferring it from box containment.
 
     When the system carries velocities (e.g. a continuing MD), an
     existing Velocities section is replaced; otherwise the template
@@ -1021,7 +1179,10 @@ def write_data_file(config: dict, calcdir: str, model=None):
     # shifts the following line indices.
     lattice = _resolve_periodic_lattice(config)
     if lattice is not None:
-        lines = _rewrite_data_box(lines, lattice, data_template)
+        origin = _rewrite_data_box(lines, lattice, data_template)
+        coordinates, image_rows = box_origin_shift(
+            coordinates, image_rows, lattice, getattr(config, 'pbc', None),
+            origin)
     elif model is not None and is_subsystem(model):
         # A subsystem has no use for the template's box: the handed geometry is
         # the continuous view, so an atom of a face-straddling molecule sits
