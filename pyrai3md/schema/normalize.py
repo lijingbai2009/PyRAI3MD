@@ -38,9 +38,10 @@ from .validate import (check_periodic, check_ramp_shape,
 from .reference import PERIODIC_TABLE, ATOMIC_MASS
 from .validate import JOBTYPE_ALIASES, RETIRED_JOBTYPES
 from ..utilities.bonds import derive_initial_image
-from ..utilities.lattice import (cell6_to_matrix, matrix_to_cell6,
-                                 parse_cell,
-                                 cell_volume, normalize_pbc)
+from ..utilities.lattice import (cart_to_frac, cell6_to_matrix, frac_to_cart,
+                                 matrix_to_cell6, parse_cell,
+                                 cell_volume, normalize_pbc,
+                                 wrap_fractional_with_image)
 
 def normalize_jobtype(data):
     """Normalize the jobtype string by applying aliases and deduplication.
@@ -1691,6 +1692,55 @@ def normalize_skill_name(data):
 
 
 
+def normalize_initial_periodic_geometry(data):
+    """Wrap an unwrapped periodic input onto the main image with its counts.
+
+    A periodic input may describe its atoms as a continuous (unwrapped)
+    frame, for instance a whole solute or supercell centred on the cell.
+    The standard internal state is wrapped coordinates plus the integer
+    crossing count, so detect that case from the fractional geometry and
+    reduce it in one O(N) step: ``image = floor(F)``, ``wrapped = F - image``.
+    ``wrapped + image @ cell`` then rebuilds the input coordinates exactly,
+    which is what the continuous view handed to backends reads.
+
+    Inputs whose periodic fractional coordinates already sit in [0, 1) are
+    left alone: the existing bond-perception seed ``seed_initial_image``
+    derives their counts (a wrapped molecule straddling a face needs
+    relative counts the per-atom floor cannot see). An explicitly declared
+    image wins untouched, and an unreadable structure is left as it arrived
+    for the validator to report.
+    """
+    if data.get('image'):
+        return data
+    try:
+        flags = normalize_pbc(data.get('pbc') or [0, 0, 0])
+    except ValueError:
+        return data
+    if not any(flags):
+        return data
+    atoms = data.get('atoms') or []
+    coordinates = data.get('coordinates') or []
+    if not atoms or len(atoms) != len(coordinates):
+        return data
+    try:
+        lattice = np.asarray(data.get('lattice_vector') or [],
+                             dtype=np.float64)
+        if lattice.shape != (3, 3) or not np.all(np.isfinite(lattice)):
+            return data
+        frac = cart_to_frac(np.asarray(coordinates, dtype=np.float64),
+                            lattice)
+    except (TypeError, ValueError):
+        return data
+    axis = np.asarray(flags, dtype=bool)
+    outside = (frac[:, axis] < 0.0) | (frac[:, axis] >= 1.0)
+    if not np.any(outside):
+        return data
+    wrapped_frac, image = wrap_fractional_with_image(frac, flags)
+    data['coordinates'] = frac_to_cart(wrapped_frac, lattice).tolist()
+    data['image'] = image.tolist()
+    return data
+
+
 def seed_initial_image(data):
     """Fill in the crossing counts a wrapped periodic snapshot implies.
 
@@ -1854,6 +1904,7 @@ def normalize(configs):
     data = normalize_jobtype(data)
     data = normalize_method_labels(data)
     data = compute_derived_quantities(data)
+    data = normalize_initial_periodic_geometry(data)
     data = seed_initial_image(data)
     data = derive_current_state(data)
     data = normalize_history(data)

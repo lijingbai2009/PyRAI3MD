@@ -109,15 +109,29 @@ them (`schema/validate.py:408-420`, `skills/cp2k_skill/schema/validate.py:207`,
 > - **The initial crossings are seeded from the geometry at configuration time.**
 >   Accumulation can only record crossings the framework has *observed*, but a
 >   wrapped equilibrated frame has already crossed box faces before the run starts
->   -- 7 O-H bonds of the shipped 20-water box do, on 5 atoms. So
->   `schema/normalize.py:1744-1745` (`seed_initial_image`, after
->   `compute_derived_quantities`) runs `utilities/bonds.derive_initial_image`
->   (`:431`): perceive bonds by minimum image against `bond_lib`, walk a spanning
->   tree per connected component, inherit parent count + the image step the bond
->   needs, then reduce to integer counts by fragment mean. **Not one coordinate
->   character is changed; only counts are read out.** This does not contradict the
->   rule above: no user file and no yaml declares `image`, the value comes from
->   the input's own geometry, and an explicitly written `image:` is kept with the
+>   -- 7 O-H bonds of the shipped 20-water box do, on 5 atoms. Two branches share
+>   the configuration-time step, run once between `compute_derived_quantities`
+>   and the rest of `normalize`:
+>
+>   1. **Unwrapped input is wrapped automatically.**
+>      `schema.normalize.normalize_initial_periodic_geometry` converts the
+>      Cartesian coordinates to fractional `F = R B^-1`; when a periodic axis
+>      holds any atom outside `[0, 1)` the input is read as a continuous
+>      (unwrapped) frame and reduced in one O(N) step: `image = floor(F)`,
+>      `wrapped = F - image`, written back as coordinates and counts. This
+>      depends on no bond perception, so it covers supercells above
+>      `PERCEPTION_MAX_ATOMS`, and `wrapped + image @ cell` rebuilds the input
+>      coordinates exactly (the continuous view backends receive). It is
+>      idempotent: a second pass sees wrapped coordinates and leaves them.
+>   2. **Wrapped input has its counts seeded by bond perception.**
+>      When every periodic fractional coordinate is already in `[0, 1)`,
+>      `seed_initial_image` runs `utilities/bonds.derive_initial_image`
+>      (`:431`): perceive bonds by minimum image against `bond_lib`, walk a spanning
+>      tree per connected component, inherit parent count + the image step the bond
+>      needs, then reduce to integer counts by fragment mean. **Not one coordinate
+>      character is changed; only counts are read out.**
+>
+>   An explicitly written `image:` wins both branches and is kept with the
 >   derivation standing down. A system that cannot be perceived (a ring that winds
 >   around the box, a bond length that does not fit the box, more atoms than
 >   `PERCEPTION_MAX_ATOMS` = 4096, `utilities/bonds.py:73`) returns empty and

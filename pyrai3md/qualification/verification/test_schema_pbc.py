@@ -30,6 +30,7 @@ from pydantic import ValidationError
 from pyrai3md.schema.adapter import build_config
 from pyrai3md.schema.normalize import normalize
 from pyrai3md.schema.validate import validate
+from pyrai3md.utilities.lattice import cell6_to_matrix
 
 _TRICLINIC6 = [8.0, 9.0, 10.0, 80.0, 95.0, 100.0]
 
@@ -341,9 +342,149 @@ class TestInitialImageSeed(unittest.TestCase):
             {'molecule': self._wrapped_water(
                 coordinates=[[0.10, 5.00, 5.00], [9.14, 5.00, 5.00]])}))
         self.assertEqual(len(config.system.atoms), 3)
+
+
+class TestInitialPeriodicGeometryNormalization(unittest.TestCase):
+    """normalize wraps an unwrapped periodic input onto the main image.
+
+    An unwrapped input is reduced once at configuration time:
+    ``image = floor(F)``, ``wrapped = F - image``, so the standard internal
+    state (wrapped coordinates + counts) holds and the continuous view
+    rebuilt from it is the input geometry. Wrapped inputs keep the
+    bond-perception seed, and an explicit image or an unreadable structure
+    is left untouched.
+    """
+
+    @staticmethod
+    def _unwrapped_water(**extra):
+        # The molecule straddles the x origin: its continuous frame has
+        # atoms at negative x, outside the 10 Angstrom box.
+        base = {'atoms': ['O', 'H', 'H'],
+                'coordinates': [[-0.10, 5.00, 5.00],
+                                [0.86, 5.00, 5.00],
+                                [-0.34, 5.93, 5.00]],
+                'pbc': [1, 1, 1],
+                'lattice_vector': (np.eye(3) * 10.0).tolist()}
+        base.update(extra)
+        return base
+
+    def test_unwrapped_input_is_wrapped_with_counts(self):
+        original = np.asarray(self._unwrapped_water()['coordinates'])
+        config = validate(normalize(
+            build_config({'molecule': self._unwrapped_water()})))
+        wrapped = np.asarray(config.system.coordinates)
+        image = np.asarray(config.system.image)
+        self.assertEqual(image.tolist(),
+                         [[-1, 0, 0], [0, 0, 0], [-1, 0, 0]])
+        self.assertTrue(np.all(wrapped >= 0.0))
+        self.assertTrue(np.all(wrapped < 10.0))
+        rebuilt = wrapped + image @ (np.eye(3) * 10.0)
+        np.testing.assert_allclose(rebuilt, original, atol=1e-10)
+
+    def test_normalization_is_idempotent(self):
+        first = normalize(build_config(
+            {'molecule': self._unwrapped_water()}))
+        second = normalize(first)
+        np.testing.assert_allclose(
+            np.asarray(second.system.coordinates),
+            np.asarray(first.system.coordinates), atol=0.0)
+        self.assertEqual(second.system.image, first.system.image)
+
+    def test_wrapped_straddling_input_keeps_coordinates_and_seed(self):
+        coordinates = [[0.10, 5.00, 5.00],
+                       [9.14, 5.00, 5.00],
+                       [0.10, 5.96, 5.00]]
+        config = validate(normalize(build_config(
+            {'molecule': self._unwrapped_water(coordinates=coordinates)})))
+        np.testing.assert_allclose(np.asarray(config.system.coordinates),
+                                   np.asarray(coordinates), atol=1e-12)
+        self.assertEqual(config.system.image,
+                         [[0, 0, 0], [-1, 0, 0], [0, 0, 0]])
+
+    def test_wrapped_interior_input_is_left_unstated(self):
+        coordinates = [[0.10, 5.00, 5.00],
+                       [1.06, 5.00, 5.00],
+                       [0.10, 5.96, 5.00]]
+        config = validate(normalize(build_config(
+            {'molecule': self._unwrapped_water(coordinates=coordinates)})))
+        np.testing.assert_allclose(np.asarray(config.system.coordinates),
+                                   np.asarray(coordinates), atol=1e-12)
+        self.assertEqual(config.system.image, [])
+
+    def test_declared_image_wins_over_unwrapped_geometry(self):
+        declared = [[2, 0, 0], [2, 0, 0], [2, 0, 0]]
+        raw = self._unwrapped_water(image=declared)
+        config = normalize(build_config({'molecule': raw}))
+        np.testing.assert_allclose(np.asarray(config.system.coordinates),
+                                   np.asarray(raw['coordinates']), atol=0.0)
+        self.assertEqual(config.system.image, declared)
+
+    def test_non_periodic_unwrapped_input_is_untouched(self):
+        raw = self._unwrapped_water(pbc=[0, 0, 0])
+        config = normalize(build_config({'molecule': raw}))
+        np.testing.assert_allclose(np.asarray(config.system.coordinates),
+                                   np.asarray(raw['coordinates']), atol=0.0)
+        self.assertEqual(config.system.image, [])
+
+    def test_unreadable_geometry_is_left_as_it_arrived(self):
+        # Too few coordinates: normalize must not raise; validate reports.
+        short = normalize(build_config(
+            {'molecule': self._unwrapped_water(
+                coordinates=[[-0.10, 5.00, 5.00], [0.86, 5.00, 5.00]])}))
+        self.assertEqual(short.system.image, [])
+        with self.assertRaises(ValueError):
+            validate(short)
+
+        # Singular cell: cart_to_frac refuses, so no wrap and no raise.
+        singular = [[10.0, 0.0, 0.0],
+                    [0.0, 10.0, 0.0],
+                    [5.0, 0.0, 0.0]]
+        raw = self._unwrapped_water(lattice_vector=singular)
+        config = normalize(build_config({'molecule': raw}))
+        np.testing.assert_allclose(np.asarray(config.system.coordinates),
+                                   np.asarray(raw['coordinates']), atol=0.0)
         self.assertEqual(config.system.image, [])
         with self.assertRaises(ValueError):
             validate(config)
+
+    def test_large_system_is_wrapped_without_bond_perception(self):
+        # Above PERCEPTION_MAX_ATOMS the bond-based seed is skipped, but the
+        # floor wrap is O(N) and still establishes the internal state.
+        natom = 4097
+        atoms = ['H'] * natom
+        coordinates = [[-0.5 - 1e-4 * i, 1.0, 1.0] for i in range(natom)]
+        config = normalize(build_config({'molecule': {
+            'atoms': atoms, 'coordinates': coordinates,
+            'pbc': [1, 1, 1],
+            'lattice_vector': (np.eye(3) * 10.0).tolist()}}))
+        wrapped = np.asarray(config.system.coordinates)
+        image = np.asarray(config.system.image)
+        self.assertEqual(wrapped.shape, (natom, 3))
+        self.assertEqual(image.shape, (natom, 3))
+        self.assertTrue(np.all(wrapped >= 0.0))
+        self.assertTrue(np.all(wrapped < 10.0))
+        self.assertTrue(np.all(image[:, 0] == -1))
+        np.testing.assert_allclose(
+            wrapped + image @ (np.eye(3) * 10.0),
+            np.asarray(coordinates), atol=1e-9)
+
+    def test_triclinic_unwrapped_input_round_trips(self):
+        lattice = cell6_to_matrix(_TRICLINIC6)
+        fractional = np.asarray([[-0.2, -0.3, -0.4],
+                                 [1.2, 0.1, 0.3],
+                                 [0.5, 1.5, -0.1]])
+        original = fractional @ lattice
+        config = validate(normalize(build_config({'molecule': {
+            'atoms': ['O', 'H', 'H'],
+            'coordinates': original.tolist(),
+            'pbc': [1, 1, 1],
+            'lattice': list(_TRICLINIC6)}})))
+        wrapped = np.asarray(config.system.coordinates)
+        image = np.asarray(config.system.image)
+        cell = np.asarray(config.system.lattice_vector)
+        np.testing.assert_allclose(cell, lattice, atol=1e-9)
+        np.testing.assert_allclose(wrapped + image @ cell, original,
+                                   atol=1e-8)
 
 
 if __name__ == '__main__':
