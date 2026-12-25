@@ -30,6 +30,16 @@ from pydantic import (BaseModel, ConfigDict, Field, field_validator,
 
 from ..utilities import tracker as _tracker
 
+# Resident prediction-deviation guard defaults, shared by the &md md_max*
+# keywords and the adaptive sampling max* defaults so a plain NN md run
+# always monitors its ensemble spread instead of silently running unguarded.
+DEFAULT_MD_DEVIATION_THRESHOLDS = {
+    'err_energy': 0.05,
+    'err_grad': 0.15,
+    'err_nac': 0.15,
+    'err_soc': 50.0,
+}
+
 # Default values shared across configuration models
 DEFAULT = {
     # Control defaults
@@ -186,15 +196,15 @@ DEFAULT = {
     'gap': 0.5,
     'gapsoc': 0.5,
     'history': 4,
-    # Detection thresholds of an NN-driven md run. None means the channel
-    # is not judged; an adaptive md child has the four err_* thresholds
-    # overwritten from the `&adaptive` max* values. They are md keywords so a
-    # plain NN md run can ask for the resident guard without carrying an
-    # &adaptive block.
-    'md_maxenergy': None,
-    'md_maxgrad': None,
-    'md_maxnac': None,
-    'md_maxsoc': None,
+    # Detection thresholds of an NN-driven md run. The guard is always
+    # active: the defaults match the adaptive max* defaults and a missing
+    # or None value falls back to them in workflow/md.py. An adaptive md
+    # child still has the four err_* thresholds overwritten from the
+    # `&adaptive` max* values.
+    'md_maxenergy': DEFAULT_MD_DEVIATION_THRESHOLDS['err_energy'],
+    'md_maxgrad': DEFAULT_MD_DEVIATION_THRESHOLDS['err_grad'],
+    'md_maxnac': DEFAULT_MD_DEVIATION_THRESHOLDS['err_nac'],
+    'md_maxsoc': DEFAULT_MD_DEVIATION_THRESHOLDS['err_soc'],
     # Population tolerance of an md run: a population outside
     # [-md_maxpop, 1 + md_maxpop] ends the trajectory. 0.01 is the legacy
     # bound and the default; None turns the guard off. It is the only
@@ -1707,13 +1717,17 @@ class Dynamics(BaseModel):
     # The barostat is not gated. (workflow/integrator/ensemble.py)
     dissipate: int = DEFAULT['dissipate']
 
-    # Detection thresholds of the md chain. None leaves the channel
-    # unjudged, which is what a QM-driven md run wants; an adaptive md
-    # child gets the four err_* thresholds overwritten from `&adaptive`'s
-    # max*. `md_maxpop` is the population tolerance: a population outside
-    # [-t, 1 + t] ends the trajectory (the legacy 0.01 bound is the
-    # default), and it is not overwritten by adaptive - the parent reads
-    # the stop code and only decides whether to collect the structure.
+    # Detection thresholds of the md chain. The defaults match the
+    # `&adaptive max*` defaults, so a plain NN md run gets the same
+    # resident prediction-deviation guard as an adaptive md child; an
+    # adaptive child still has the four err_* thresholds overwritten from
+    # `&adaptive`'s max*. These thresholds are always active: a missing or
+    # None value falls back to the default in workflow/md.py, so omitting
+    # them cannot leave a trajectory unguarded. `md_maxpop` is the population
+    # tolerance: a population outside [-t, 1 + t] ends the trajectory
+    # (the legacy 0.01 bound is the default), and it is not overwritten
+    # by adaptive - the parent reads the stop code and only decides
+    # whether to collect the structure.
     md_maxenergy: Optional[float] = DEFAULT['md_maxenergy']
     md_maxgrad: Optional[float] = DEFAULT['md_maxgrad']
     md_maxnac: Optional[float] = DEFAULT['md_maxnac']

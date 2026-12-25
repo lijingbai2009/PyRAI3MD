@@ -477,13 +477,13 @@ engine-calculated spin-orbit data has been put through this path.
   SOC hyper with `class_name: EnergyModel` and `states: nsoc`).
 - `fin_coord` / `fin_velocity`: set to empty explicitly, as every other
   shipped skill does.
-- `err_energy` / `err_grad` / `err_nac` / `err_soc`: one scalar per computed
+- result keys `err_energy` / `err_grad` / `err_nac` / `err_soc` (printed in the run log with the `dev_` prefix): one scalar per computed
   property, the largest member-to-member standard deviation of the step
   (`service/deviation.py`). The property arrays that feed composite
   aggregation stay as they were; these are additional keys. The framework
   receives them on the channel it already had
   (`workflow/records/deviation.py:DEVIATION_KEYS`), compares them against the
-  `&adaptive max*` thresholds, and prints them in its `&prediction error`
+  `&adaptive max*` thresholds, and prints them in its `&prediction deviation`
   block. The full spread arrays also go to
   `{project}_{profile}.uncertainty.txt`, and the numbers the backend
   returned go to `{project}_{profile}.log`, so a reported scalar can be

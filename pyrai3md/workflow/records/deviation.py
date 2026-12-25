@@ -32,6 +32,12 @@ DEVIATION_KEYS = (
 )
 
 
+def deviation_label(key):
+    """Printed label of one deviation channel: the err_ prefix becomes dev_."""
+    text = str(key)
+    return 'dev_' + text[4:] if text.startswith('err_') else text
+
+
 def fetch_deviations(result):
     """Fetch the prediction deviations from one backend result.
 

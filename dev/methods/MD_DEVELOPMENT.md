@@ -1324,7 +1324,7 @@ NN prediction deviation reception (`workflow/records/deviation.py`): the framewo
 - `merge_deviations(results, deviations)`: fills missing keys only; keys already provided by the backend are not overwritten. `_run_trajectory` calls it after `calculator.run()` at every step; the six keys enter each step's `update_history` snapshot along with pmd.results, so adaptive sampling can read the deviations of the latest trajectory segment.
 - `judge_deviations(deviations, thresholds)`: returns `{key: (error, threshold, exceeded)}`, with semantics consistent with legacy `_chkerror` (error > threshold records TRUE; equal does not exceed); when a threshold is missing/non-numeric, exceeded is False. This round it is only for log display and does not trigger termination.
 
-The error part of the run log: the checkpoint calls `logger.log_step(step, snapshot, thresholds=...)`, passing in the &adaptive threshold mapping (err_energy→maxenergy, err_grad→maxgrad, err_nac→maxnac, err_soc→maxsoc; err_dipole/err_trans_dipole have no input thresholds yet, so only values are listed without judgment). `format_result_block` of `print_results` gains an optional `thresholds` parameter; when any `err_*` key is present, a `&prediction error` block is output after the SOC section, each line being deviation key + value + threshold + `Exceeded: TRUE/FALSE`; when no deviation keys are present the block is omitted (non-MD single-step calculations are unaffected).
+The error part of the run log: the checkpoint calls `logger.log_step(step, snapshot, thresholds=...)`, passing in the &adaptive threshold mapping (err_energy→maxenergy, err_grad→maxgrad, err_nac→maxnac, err_soc→maxsoc; err_dipole/err_trans_dipole have no input thresholds yet, so only values are listed without judgment). `format_result_block` of `print_results` gains an optional `thresholds` parameter; when any `err_*` key is present, a `&prediction deviation` block is output after the SOC section, each line being deviation key + value + threshold + `Exceeded: TRUE/FALSE`; when no deviation keys are present the block is omitted (non-MD single-step calculations are unaffected).
 
 ---
 
@@ -1451,13 +1451,15 @@ Any `error > threshold` ends that trajectory after the offending frame has been
 written. Equality does not stop.
 
 The guard reads the run's own thresholds (`&md md_max*`), not `&adaptive`.
-Empty thresholds leave every channel unjudged, so a QM md run never trips it.
-An adaptive md child has the four values overwritten from `&adaptive` by the
-parent workflow (see section 29). A direct NN md run that declares no
-`md_max*` therefore has no early stop (the #468 behavior change), while its
-`err_*` values are still printed in the step log. The stop is reported in the
-run log, and the stopping frame is forced into the trajectory record even when
-it is not on the `direct`/`buffer` cadence.
+The four schema defaults match the adaptive max* defaults (0.05, 0.15, 0.15,
+50.0), so a direct NN md run stops on excessive prediction deviation out of
+the box; a missing or None value falls back to the default, so the guard is
+always active, and a QM md run never trips it because its backend reports no
+deviation. An adaptive md child
+has the four values overwritten from `&adaptive` by the parent workflow (see
+section 29). The stop is reported in the run log, and the stopping frame is
+forced into the trajectory record even when it is not on the
+`direct`/`buffer` cadence.
 
 The planned step count is still `&md step`; the trajectory is "completed" for
 adaptive sampling when its last recorded step reaches that number, otherwise it
@@ -1469,23 +1471,25 @@ itself completed).
 `&md` carries four detection thresholds:
 
 ```text
-md_maxenergy   default None   Hartree
-md_maxgrad     default None   Hartree/Bohr
-md_maxnac      default None   Hartree/Bohr
-md_maxsoc      default None   cm-1
+md_maxenergy   default 0.05   Hartree
+md_maxgrad     default 0.15   Hartree/Bohr
+md_maxnac      default 0.15   Hartree/Bohr
+md_maxsoc      default 50.0   cm-1
 ```
 
-`None` (the default) leaves the channel unjudged. The three routes are:
+The defaults match the adaptive `max*` defaults and the guard is always
+active: a missing or `None` value falls back to the default in
+`workflow/md.py`, including direct `AIMD` construction. The three routes are:
 
 | route | threshold source |
 |---|---|
 | QM md | none; the backend reports no `err_*` |
-| plain NN md | `&md md_max*`; absent means no early stop |
+| plain NN md | `&md md_max*`, defaults matching the adaptive max* defaults |
 | adaptive md child | `&adaptive` `max*`, overwriting `md_max*` on the child |
 
 `AIMD` takes the thresholds as constructor arguments
-(`deviation_thresholds`); `_stop_deviations` returns `[]` when the mapping is
-empty. The two call sites (the trajectory guard and the `&prediction error`
+(`deviation_thresholds`); a missing or `None` entry falls back to the shared
+default, so the guard is always active. The two call sites (the trajectory guard and the `&prediction deviation`
 step log) read the same instance mapping, so a run cannot stop on one set and
 print another.
 
@@ -1569,7 +1573,7 @@ legacy early-stop categories extended with a normal code:
 0  ran to its planned end
 1  ill population (outside md_maxpop, or non-finite)   (legacy 3 and 4)
 2  dissociation: a tracked geometry bound was crossed   (legacy 5)
-3  prediction error above the md_max* thresholds        (legacy 1)
+3  prediction deviation above the md_max* thresholds        (legacy 1)
 4  the calculation failed                               (legacy 2)
 ```
 

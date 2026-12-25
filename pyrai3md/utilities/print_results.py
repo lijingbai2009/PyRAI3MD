@@ -6,7 +6,7 @@ history snapshot) and produces the per-step / final result section:
 coordinates, background charges, electronic state, velocities,
 electronic energy (with constraint and multiscale contributions),
 kinetic energy, gradient (by state), NAC (by nac pair), SOC (by soc
-pair), NN prediction error (received deviations judged against the
+pair), NN prediction deviation (received deviations judged against the
 input thresholds), dipole moment, transition dipole moment (by
 transition pair), thermodynamic properties (G, H, S) and the
 whole-system stress tensor with its derived isotropic pressure.
@@ -193,7 +193,7 @@ def format_result_block(system, results, step=None, runtime=None,
     thresholds : dict or None
         Deviation thresholds keyed by the err_* result keys; entries
         carrying a threshold add the exceeded TRUE/FALSE judgment to
-        the prediction error section.
+        the prediction deviation section.
     verbose : int
         Control verbosity of the run; the 'Not computed' sections
         of missing properties are included from verbose 3 upward
@@ -361,7 +361,7 @@ def format_result_block(system, results, step=None, runtime=None,
     block += _format_kinetic(results.get('kinetic_energy'),
                              runtime.get('kinetic_energy'),
                              show_missing)
-    block += _format_prediction_error(results, thresholds)
+    block += _format_prediction_deviation(results, thresholds)
     if level >= 2:
         block += _format_velocities(atoms, system.get('velocities'),
                                     show_missing)
@@ -1547,15 +1547,16 @@ def _format_adaptive(results, dynamics=None):
     return _section('&adaptive sampling summary', body)
 
 
-def _format_prediction_error(results, thresholds):
-    """Format the NN prediction error section.
+def _format_prediction_deviation(results, thresholds):
+    """Format the NN prediction deviation section.
 
     Lists every received err_* deviation of the step together with
     the threshold declared in the input system and the TRUE/FALSE
-    judgment of the exceeded criterion (error > threshold). Keys
-    without a threshold are listed with their value only; the whole
-    section is omitted when the result carries no deviation keys
-    (single-shot calculations).
+    judgment of the exceeded criterion (deviation > threshold). The
+    number is the spread between ensemble members, not a prediction
+    error against reference labels. Keys without a threshold are listed
+    with their value only; the whole section is omitted when the result
+    carries no deviation keys (single-shot calculations).
 
     Parameters
     ----------
@@ -1571,7 +1572,7 @@ def _format_prediction_error(results, thresholds):
     """
     # Lazy import: the utilities package must stay importable
     # without the workflow package (no circular dependency).
-    from ..workflow.records.deviation import DEVIATION_KEYS
+    from ..workflow.records.deviation import DEVIATION_KEYS, deviation_label
 
     results = results or {}
     thresholds = thresholds or {}
@@ -1579,9 +1580,10 @@ def _format_prediction_error(results, thresholds):
     if not present:
         return ''
 
-    title = '&prediction error'
+    title = '&prediction deviation'
     body = ''
     for key in present:
+        label = deviation_label(key)
         error = results.get(key)
         try:
             error_text = '%16.8f' % float(error)
@@ -1591,12 +1593,16 @@ def _format_prediction_error(results, thresholds):
         try:
             exceeded = float(error) > float(threshold)
             body += '  %-18s%s  threshold %12.6f  Exceeded: %s\n' % (
-                key, error_text, float(threshold),
+                label, error_text, float(threshold),
                 'TRUE' if exceeded else 'FALSE')
         except (TypeError, ValueError):
-            body += '  %-18s%s\n' % (key, error_text)
+            body += '  %-18s%s\n' % (label, error_text)
 
     return _section(title, body)
+
+
+# Private compatibility alias for callers of the previous name.
+_format_prediction_error = _format_prediction_deviation
 
 
 # Channels the training report has columns for, in the order the original

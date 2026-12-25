@@ -30,6 +30,11 @@ from pyrai3md.workflow.sampling import (load_frequency_data,
                                         sample_initial_conditions)
 
 
+# Templates accepted by the pyrai3md generator: YAML keeps the per-point
+# init.xyz flow, classic input swaps to title.xyz + title.velo with initcond 0.
+_PYRAI3MD_TEMPLATES = ('input.yaml', 'input.input', 'input.inp')
+
+
 def _sampling_pyrai3md(ld_input, nesmb, iseed, temp, dist, ld_format):
     ## Sample initial conditions with the PyRAI3MD sampler, or load them
     ## from a previous run. The returned rows keep the legacy
@@ -171,7 +176,7 @@ def main(argv):
       cores         28
       jobs          28
       index         1
-      prog          pyrai3md  # requires a YAML template input.yaml
+      prog          pyrai3md  # requires input.yaml or classic input.input
       molcas        /path/to/Molcas
       newton        /path/to/NX-2.2-B08
       bagel         /path/to/Bagel
@@ -355,10 +360,10 @@ def main(argv):
                 print('!!! Bagel: bagelinput.part1-3.inp not found !!!')
                 exit()
         elif prog == 'pyrai3md':
-            if not os.path.exists('input.yaml'):
-                print('\n!!! PyRAI3MD YAML input input.yaml not found !!!')
+            if not any(os.path.exists(name) for name in _PYRAI3MD_TEMPLATES):
+                print('\n!!! PyRAI3MD template input.yaml or input.input not found !!!')
                 print(usage)
-                print('!!! PyRAI3MD YAML input input.yaml not found !!!')
+                print('!!! PyRAI3MD template input.yaml or input.input not found !!!')
                 exit()
         elif prog in ('pyrai2md', 'pyrai2mdnn', 'pyrai2mdmolcas',
                       'pyrai2mdbagel', 'pyrai2mdorca', 'pyrai2mdhybrid',
@@ -1234,14 +1239,107 @@ def Unpack(ensemble, prog):
     return xyz, velo
 
 
+def load_pyrai3md_template():
+    ## Read the PyRAI3MD template in the current directory: YAML or classic.
+    for name in _PYRAI3MD_TEMPLATES:
+        if not os.path.exists(name):
+            continue
+        with open(name, 'r') as handle:
+            text = handle.read()
+        if name.endswith('.yaml'):
+            return name, 'yaml', yaml.safe_load(text)
+        return name, 'classic', text
+    return None, None, None
+
+
+def _rewrite_classic_input(text, title, coord_name, velo_name):
+    ## Rewrite the template's control/md/molecule keywords in place.
+    updates = {
+        'control': {'title': title},
+        'md': {'initcond': '0', 'ninitcond': '1'},
+        'molecule': {'coord': coord_name, 'velo': velo_name},
+    }
+    order = ('control', 'md', 'molecule')
+    out = []
+    current = None
+    seen = set()
+    applied = {}
+
+    def finish():
+        if current not in updates:
+            return
+        for key, value in updates[current].items():
+            if key not in applied.setdefault(current, set()):
+                out.append('%s %s' % (key, value))
+                applied[current].add(key)
+
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith('&'):
+            finish()
+            header = stripped[1:].split()
+            section = header[0].lower() if header else ''
+            if section == 'end':
+                current = None
+                out.append(line)
+                continue
+            current = section
+            seen.add(section)
+            applied.setdefault(section, set())
+            out.append(line)
+            continue
+        if current in updates:
+            tokens = stripped.split()
+            key = tokens[0].lower() if tokens else ''
+            if key in updates[current]:
+                if key in applied[current]:
+                    continue
+                out.append('%s %s' % (key, updates[current][key]))
+                applied[current].add(key)
+                continue
+        out.append(line)
+    finish()
+    for section in order:
+        if section in seen:
+            continue
+        out.append('')
+        out.append('&%s' % section)
+        for key, value in updates[section].items():
+            out.append('%s %s' % (key, value))
+    return '\n'.join(out) + ('\n' if out else '')
+
+
+def _write_classic_trajectory(inputpath, inputname, template, atoms,
+                              coordinates, velocities):
+    ## Write title.xyz, title.velo and the rewritten title.input.
+    with open('%s/%s.xyz' % (inputpath, inputname), 'w') as out:
+        out.write('%d\n' % len(atoms))
+        out.write('Init %s\n' % inputname)
+        for label, row in zip(atoms, coordinates):
+            out.write('%-5s%30.16f%30.16f%30.16f\n'
+                      % (label, float(row[0]), float(row[1]), float(row[2])))
+    with open('%s/%s.velo' % (inputpath, inputname), 'w') as out:
+        for row in velocities:
+            out.write('%30.16f%30.16f%30.16f\n'
+                      % (float(row[0]), float(row[1]), float(row[2])))
+    rewritten = _rewrite_classic_input(
+        template, inputname, '%s.xyz' % inputname, '%s.velo' % inputname)
+    with open('%s/%s.input' % (inputpath, inputname), 'w') as out:
+        out.write(rewritten)
+
+
 def gen_pyrai3md(cpus, ensemble, inputs, slpt, sltm, slmm, slnd, slcr,
                  sljb, slin, iformat, shell):
-    ## Group PyRAI3MD calculations into runsets and prepare one YAML
-    ## input plus one starting frame per trajectory.
+    ## Group PyRAI3MD calculations into runsets and prepare one input
+    ## template copy plus one starting condition per trajectory.
     in_path = os.getcwd()
-    with open('input.yaml', 'r') as handle:
-        template = yaml.safe_load(handle)
-    template_atoms = [str(atom) for atom in (template.get('atoms') or [])]
+    template_name, template_mode, template = load_pyrai3md_template()
+    if template_mode is None:
+        raise SystemExit('!!! PyRAI3MD template input.yaml or input.input '
+                         'not found !!!')
+    print('PyRAI3MD template: %s (%s)' % (template_name, template_mode))
+    template_atoms = ([str(atom) for atom in (template.get('atoms') or [])]
+                      if template_mode == 'yaml' else [])
 
     variables_wrapper = []
     runall = ''
@@ -1263,8 +1361,9 @@ def gen_pyrai3md(cpus, ensemble, inputs, slpt, sltm, slmm, slnd, slcr,
             variables_wrapper.append([
                 inputs, inputname, inputpath, slcr, sljb, sltm, slpt,
                 slmm, template, mol, shell])
+        suffix = 'yaml' if template_mode == 'yaml' else 'input'
         batch = pyrai3md_batch(inputs, j, start, end, in_path, slcr,
-                               sltm, slpt, slmm, shell)
+                               sltm, slpt, slmm, shell, suffix=suffix)
         with open('./runset-%d.sh' % (j + 1), 'w') as out:
             out.write(batch)
         os.system("chmod 777 runset-%d.sh" % (j + 1))
@@ -1286,7 +1385,7 @@ def gen_pyrai3md(cpus, ensemble, inputs, slpt, sltm, slmm, slnd, slcr,
 
 
 def pyrai3md_batch(inputs, j, start, end, in_path, slcr, sltm, slpt,
-                   slmm, shell):
+                   slmm, shell, suffix='yaml'):
     batch = """#!/bin/sh
 ## script for PyRAI3MD
 #SBATCH --nodes=1
@@ -1302,12 +1401,12 @@ for ((i=%d;i<=%d;i++))
 do
   export WORKDIR=%s/%s-$i
   cd $WORKDIR
-  pyrai3md %s-$i.yaml &
+  pyrai3md %s-$i.%s &
   sleep 5
 done
 wait
 """ % (slcr, sltm, inputs, j + 1, slpt, int(slmm * slcr * 1.1),
-       shell, start, end, in_path, inputs, inputs)
+       shell, start, end, in_path, inputs, inputs, suffix)
     return batch
 
 
@@ -1319,21 +1418,27 @@ def pyrai3md(var):
     os.makedirs(inputpath, exist_ok=True)
 
     atoms, coordinates, velocities = _pyrai3md_init(mol)
-    payload = copy.deepcopy(template)
-    control = payload.setdefault('control', {})
-    control['title'] = inputname
-    md = payload.setdefault('md', {})
-    md['initcond'] = 'read'
-    md['ninitcond'] = 1
+    if isinstance(template, dict):
+        payload = copy.deepcopy(template)
+        control = payload.setdefault('control', {})
+        control['title'] = inputname
+        md = payload.setdefault('md', {})
+        md['initcond'] = 'read'
+        md['ninitcond'] = 1
 
-    with open('%s/%s.yaml' % (inputpath, inputname), 'w') as out:
-        yaml.safe_dump(payload, out, sort_keys=False)
+        with open('%s/%s.yaml' % (inputpath, inputname), 'w') as out:
+            yaml.safe_dump(payload, out, sort_keys=False)
 
-    from pyrai3md.workflow.initcond import write_init_xyz
-    write_init_xyz(
-        '%s/%s.init.xyz' % (inputpath, inputname),
-        [{'coordinates': coordinates, 'velocities': velocities}],
-        atoms, comment='Init %s' % inputname)
+        from pyrai3md.workflow.initcond import write_init_xyz
+        write_init_xyz(
+            '%s/%s.init.xyz' % (inputpath, inputname),
+            [{'coordinates': coordinates, 'velocities': velocities}],
+            atoms, comment='Init %s' % inputname)
+        suffix = 'yaml'
+    else:
+        _write_classic_trajectory(inputpath, inputname, template, atoms,
+                                  coordinates, velocities)
+        suffix = 'input'
 
     _copy_pyrai3md_aux(inputs, inputpath)
 
@@ -1350,10 +1455,10 @@ def pyrai3md(var):
 %s
 export WORKDIR=%s
 cd $WORKDIR
-pyrai3md %s.yaml
+pyrai3md %s.%s
 
 """ % (ncpu, sltm, inputname, slpt, int(slmm * 1.1), shell,
-       inputpath, inputname)
+       inputpath, inputname, suffix)
 
     with open('%s/run_pyrai3md.sh' % inputpath, 'w') as out:
         out.write(runscript)

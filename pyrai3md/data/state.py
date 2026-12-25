@@ -285,6 +285,10 @@ class PyRAIState:
         # auxiliary channels. It is informational (run log and adaptive
         # summary), never a second source of the task plan.
         self.method_alignment = None
+        # Resolved md initial-condition source files (coord/velo/combined)
+        # stamped by build_state from the interface layer. None for inputs
+        # that resolve from inline geometry or the default title files.
+        self.initial_condition_files = None
 
     # ---- Read-only pass-through properties (derived from pmd) ----
 

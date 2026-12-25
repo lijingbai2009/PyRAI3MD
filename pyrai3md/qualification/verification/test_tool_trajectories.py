@@ -185,6 +185,86 @@ class TestTrajectoryTools(unittest.TestCase):
         self.assertEqual([line.split()[0] for line in lines[2:5]],
                          ['H', 'C', 'N'])
 
+    def test_generator_classic_input_template(self):
+        generator = _load('traj_generator')
+        template = """&control
+title input
+jobtype md
+theory pyscf
+
+&molecule
+charges 0
+multiplicity 1
+ci 1
+spin 0
+coord stale.xyz
+velo stale.velo
+
+&md
+initcond wigner
+ninitcond 9
+step 10
+size 20.67
+root 1
+
+&pyscf
+method hf
+basis sto3g
+"""
+        mol = np.zeros((3, 9), dtype=object)
+        mol[:, 0] = ['H', 'C', 'N']
+        mol[:, 1:4] = [[0.0, 0.0, 0.0], [0.0, 0.0, 1.2],
+                       [0.0, 0.0, 0.1]]
+        mol[:2, 4:7] = [[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]]
+        folder = os.path.join(self.work, 'hcn-1')
+        generator.pyrai3md([
+            'hcn', 'hcn-1', folder, 1, 1, '1:00:00', 'normal', 100,
+            template, mol, ''])
+        self.assertTrue(os.path.exists(os.path.join(folder, 'hcn-1.input')))
+        self.assertTrue(os.path.exists(os.path.join(folder, 'hcn-1.xyz')))
+        self.assertTrue(os.path.exists(os.path.join(folder, 'hcn-1.velo')))
+        self.assertFalse(os.path.exists(
+            os.path.join(folder, 'hcn-1.init.xyz')))
+        self.assertFalse(os.path.exists(os.path.join(folder, 'hcn-1.yaml')))
+        with open(os.path.join(folder, 'hcn-1.input')) as handle:
+            text = handle.read()
+        from pyrai3md.interface.parser import _parse_text
+        raw = _parse_text(text.splitlines(keepends=True))
+        self.assertEqual(raw['control']['title'], 'hcn-1')
+        self.assertEqual(raw['md']['initcond'], '0')
+        self.assertEqual(raw['md']['ninitcond'], '1')
+        self.assertEqual(raw['molecule']['coord'], 'hcn-1.xyz')
+        self.assertEqual(raw['molecule']['velo'], 'hcn-1.velo')
+        with open(os.path.join(folder, 'hcn-1.xyz')) as handle:
+            lines = handle.read().splitlines()
+        self.assertEqual(lines[0], '3')
+        self.assertEqual([line.split()[0] for line in lines[2:5]],
+                         ['H', 'C', 'N'])
+        with open(os.path.join(folder, 'hcn-1.velo')) as handle:
+            velo = handle.read().splitlines()
+        self.assertEqual(len(velo), 3)
+        self.assertAlmostEqual(float(velo[0].split()[0]), 0.1)
+        with open(os.path.join(folder, 'run_pyrai3md.sh')) as handle:
+            script = handle.read()
+        self.assertIn('pyrai3md hcn-1.input', script)
+        old = os.getcwd()
+        os.chdir(folder)
+        try:
+            from pyrai3md.interface.parser import parse_input
+            loaded = parse_input('hcn-1.input')
+        finally:
+            os.chdir(old)
+        self.assertEqual(len(loaded['atoms']), 3)
+        self.assertEqual(len(loaded['coordinates']), 3)
+        self.assertEqual(len(loaded['velocities']), 3)
+
+    def test_generator_batch_uses_classic_suffix(self):
+        generator = _load('traj_generator')
+        script = generator.pyrai3md_batch(
+            'hcn', 0, 1, 1, self.work, 1, '1:00:00', 'normal', 100, '',
+            suffix='input')
+        self.assertIn('pyrai3md hcn-$i.input &', script)
+
     def test_multiscale_generator_uses_framework_reference(self):
         multiscale = _load('multiscale_generator')
         self.assertGreater(multiscale._get_mass('H'), 0.0)

@@ -10,8 +10,8 @@ python tools/traj_generator.py            # print the keyword summary
 ```
 
 The generator runs in the directory that holds the frequency file,
-the program templates and, for `prog pyrai3md`, the YAML template
-`input.yaml`. Run it with no argument to print the keyword summary; the
+the program templates and, for `prog pyrai3md`, the template
+`input.yaml` or classic `input.input`. Run it with no argument to print the keyword summary; the
 legacy `for help` argument is treated as a file name and is not a help
 route.
 
@@ -96,7 +96,7 @@ directory is written.
 | `molcas` | `<name>.inp`, and `<name>.StrOrb` or `<name>.JobIph` | `<name>.basis` supplies per-atom labels, `<name>.key` is copied for QM/MM |
 | `bagel` | `<name>.bagel` (JSON), `<name>.archive` | `<name>.charge` |
 | `nxbagel` | `control.dyn`, `bagelinput.basis.inp`, `bagelinput.part1.inp`, `part2.inp`, `part3.inp` | `jiri.inp`, `sh.inp`, `therm.inp`, `<name>.archive` |
-| `pyrai3md` | `input.yaml` | the auxiliary files listed in section 7 |
+| `pyrai3md` | `input.yaml` or classic `input.input` | the auxiliary files listed in section 7 |
 | `fromage` | `fromage.in`, `mh.temp`, `rl.temp`, `ml.temp`, `xtb.input`, `xtb_charge.pc`, `<name>.StrOrb` | |
 | `orca` | `<name>.orca` | coordinates are appended to the template |
 | `openqp` | `<name>.openqp` | `<name>.json` orbital data, if present |
@@ -220,7 +220,7 @@ set without overwriting it. Each trajectory directory is
 | `molcas` | `<name>-<i>.inp`, `.xyz`, `.velocity.xyz`, `.sh`, plus the orbital file | one background process per trajectory, `MOLCAS_NPROCS=1` |
 | `bagel` | BAGEL JSON and geometry/velocity inputs | threads per trajectory, `BAGELPAL` |
 | `nxbagel` | NewtonX/BAGEL job tree with the four BAGEL parts and `control.dyn` | threads per trajectory, `BAGELPAL` |
-| `pyrai3md` | YAML, `.init.xyz`, `run_pyrai3md.sh`, auxiliary files | `cpus-per-task` per trajectory |
+| `pyrai3md` | YAML + `.init.xyz` (or classic input + `title.xyz` + `title.velo`), `run_pyrai3md.sh`, auxiliary files | `cpus-per-task` per trajectory |
 | `fromage` | fromage inputs plus Molcas orbital file | one background process per trajectory |
 | `orca` | `<name>-<i>.inp` with coordinates appended, `.velocity.xyz`, `.sh` | tasks per trajectory |
 | `openqp` | OpenQP input, xyz and velocity files, `.sh` | `mpirun -np` tasks per trajectory |
@@ -256,8 +256,11 @@ there unless your site tolerates the oversubscription.
 
 ## 7. PyRAI3MD mode
 
-`prog pyrai3md` requires a YAML template named `input.yaml` in the
-working directory. For each trajectory it creates:
+`prog pyrai3md` accepts either a YAML template named `input.yaml` or a
+classic template named `input.input` (or `input.inp`) in the working
+directory; `input.yaml` wins if both exist.
+
+For a YAML template each trajectory gets:
 
 ```text
 <name>-<idx>/
@@ -271,6 +274,23 @@ The YAML is loaded and re-dumped, so formatting and comments are
 normalized; every value is preserved. The sampler's molecule must match
 the template's `atoms` exactly (same symbols, same order); a mismatch
 stops generation before any directory is written.
+
+For a classic template each trajectory gets:
+
+```text
+<name>-<idx>/
+  <name>-<idx>.input      # template with title rewritten, &molecule
+                          # coord/velo pointed at the two files below,
+                          # &md initcond 0, ninitcond 1
+  <name>-<idx>.xyz        # initial coordinates (Angstrom)
+  <name>-<idx>.velo       # initial velocities (Bohr/au)
+  run_pyrai3md.sh         # `pyrai3md <name>-<idx>.input`
+```
+
+The classic input is rewritten line by line: `&control title` becomes the
+trajectory name, `&md initcond` becomes `0` and `ninitcond` becomes `1`,
+and `&molecule coord`/`velo` name `<name>-<idx>.xyz` and
+`<name>-<idx>.velo` (the same-basename fallback would also find them).
 
 Auxiliary files are copied under their own names when they exist:
 `<name>.molcas`, `<name>.StrOrb`, `<name>.JobIph`, `<name>.bagel`,

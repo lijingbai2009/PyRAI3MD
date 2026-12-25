@@ -235,14 +235,14 @@ Hopping is selected by sfhp, and the algorithms differ in what they need:
 
 The switches refine any of them. nactype names the coupling source of an FSSH run: nac takes the derivative coupling vector, ktdc estimates it from the energy curvature, needing no vector. phasecheck corrects the coupling sign between steps, substep sets the electronic substeps of one nuclear step, and rk4 picks forward Euler or a fourth-order integrator for the amplitudes. deco sets decoherence and off disables it. adjust picks the velocity policy after an accepted hop, none, a global rescale or a rescale along the coupling; reflect picks what a frustrated hop does. maxh bounds the highest state a hop may target. gap and gapsoc are the windows in eV for internal-conversion and intersystem-crossing hops. dosoc requests the couplings, and addsoc biases every coupling of one evaluation by a constant in cm-1.
 
-Four resident guards end a trajectory, each after the offending frame is written. md_maxpop bounds the population, and md_maxenergy, md_maxgrad, md_maxnac and md_maxsoc bound the prediction deviation of a machine-learned surface, an unset value leaving that channel unjudged. A tracked geometry, track_type with track_index and track_thrhd in Angstrom, ends the run when its bound is crossed, track_stop choosing between a report and a stop. Cell divergence and any non-finite number are always fatal. The outcome is carried as a stop code:
+Four resident guards end a trajectory, each after the offending frame is written. md_maxpop bounds the population, and md_maxenergy, md_maxgrad, md_maxnac and md_maxsoc bound the prediction deviation of a machine-learned surface, their defaults matching the adaptive max* defaults and always active so omitting them cannot leave a trajectory unguarded. A tracked geometry, track_type with track_index and track_thrhd in Angstrom, ends the run when its bound is crossed, track_stop choosing between a report and a stop. Cell divergence and any non-finite number are always fatal. The outcome is carried as a stop code:
 
 | Code | Meaning |
 | :--- | :--- |
 | 0 | Ran to the planned end. |
 | 1 | Ill population: outside the bound, or not a number. |
 | 2 | A tracked geometry bound was crossed. |
-| 3 | A prediction error above one of the md_max thresholds. |
+| 3 | A prediction deviation above one of the md_max thresholds. |
 | 4 | The calculation failed. |
 
 A checkpoint &lt;title&gt;.rt is written on the cadence named by checkpoint, and the last step always writes one. It carries the state, the counter, the generator state and the runtime record, and a run is continued by launching that file, which bypasses the input, planning and dispatch stages. restart and addstep are refused keywords, because step already means the steps the new process adds. With ninitcond above one each trajectory is dispatched as a child with its own runtime directory, files and log.

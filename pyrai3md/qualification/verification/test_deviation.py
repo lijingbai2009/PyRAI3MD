@@ -1,7 +1,7 @@
 """
 ======================================================================
 Test suite for the NN prediction deviation reception channel
-(pyrai3md/workflow/records/deviation.py) and the run-log prediction error
+(pyrai3md/workflow/records/deviation.py) and the run-log prediction deviation
 section (pyrai3md/utilities/print_results.py).
 
 Tests cover:
@@ -127,12 +127,12 @@ class TestJudgeDeviations(unittest.TestCase):
 
 
 class TestPredictionErrorSection(unittest.TestCase):
-    """Test the run-log prediction error section formatting."""
+    """Test the run-log prediction deviation section formatting."""
 
     def _format(self, results, thresholds=None):
         from pyrai3md.utilities.print_results import (
-            _format_prediction_error)
-        return _format_prediction_error(results, thresholds)
+            _format_prediction_deviation)
+        return _format_prediction_deviation(results, thresholds)
 
     def test_section_omitted_without_deviations(self):
         self.assertEqual(self._format({'energy': -75.0}), '')
@@ -143,22 +143,22 @@ class TestPredictionErrorSection(unittest.TestCase):
         results = {'err_energy': 0.2, 'err_grad': 0.01}
         thresholds = {'err_energy': 0.05, 'err_grad': 0.15}
         block = self._format(results, thresholds)
-        self.assertIn('&prediction error', block)
-        self.assertIn('err_energy', block)
+        self.assertIn('&prediction deviation', block)
+        self.assertIn('dev_energy', block)
         self.assertIn('threshold     0.050000', block)
         self.assertIn('Exceeded: TRUE', block)
         self.assertIn('Exceeded: FALSE', block)
 
     def test_key_without_threshold_lists_value_only(self):
         block = self._format({'err_dipole': 0.0}, {})
-        self.assertIn('err_dipole', block)
+        self.assertIn('dev_dipole', block)
         self.assertNotIn('threshold', block)
         self.assertNotIn('Exceeded', block)
 
     def test_non_numerical_value_printed(self):
         block = self._format({'err_grad': [0.1, 0.2]},
                              {'err_grad': 0.15})
-        self.assertIn('err_grad', block)
+        self.assertIn('dev_grad', block)
         self.assertIn('[0.1, 0.2]', block)
 
     def test_numeric_columns_are_right_aligned(self):
@@ -169,13 +169,15 @@ class TestPredictionErrorSection(unittest.TestCase):
         thresholds = {'err_energy': 0.05, 'err_grad': 0.15}
         lines = [line for line
                  in self._format(results, thresholds).split('\n')
-                 if line.strip().startswith('err_')]
+                 if line.strip().startswith('dev_')]
 
         self.assertEqual(len(lines), 3)
         for line in lines:
             label = line.strip().split()[0]
+            self.assertTrue(label.startswith('dev_'), label)
             self.assertEqual(line[:20], ('  ' + label).ljust(20))
-            self.assertEqual(line[20:36], '%16.8f' % results[label])
+            self.assertEqual(line[20:36],
+                             '%16.8f' % results['err_' + label[4:]])
             if 'threshold' in line:
                 self.assertEqual(line.index('threshold'), 38)
 
@@ -185,10 +187,10 @@ class TestPredictionErrorSection(unittest.TestCase):
         thresholds = {'err_energy': 0.05}
         block = format_result_block({}, results, step=1,
                                     thresholds=thresholds)
-        self.assertIn('&prediction error', block)
+        self.assertIn('&prediction deviation', block)
         # Without deviation keys the section stays absent.
         plain = format_result_block({}, {'energy': -75.0}, step=1)
-        self.assertNotIn('&prediction error', plain)
+        self.assertNotIn('&prediction deviation', plain)
 
 
 
@@ -241,7 +243,7 @@ class TestProducerChannelAgreement(unittest.TestCase):
                          ['err_energy', 'err_grad', 'err_nac', 'err_soc'])
         self.assertEqual(thresholds['err_energy'], 0.05)
 
-    def test_without_md_max_a_channel_is_left_unjudged(self):
+    def test_default_thresholds_match_the_adaptive_maxima(self):
         from pyrai3md.workflow.md import AIMD
         from pyrai3md.schema.adapter import build_config
         from pyrai3md.schema.normalize import normalize
@@ -254,7 +256,9 @@ class TestProducerChannelAgreement(unittest.TestCase):
             'control': {'jobtype': 'md', 'theory': ['nn']},
             'md': {'step': 10}}))
         self.assertEqual(
-            AIMD.state_kwargs(state)['deviation_thresholds'], {})
+            AIMD.state_kwargs(state)['deviation_thresholds'],
+            {'err_energy': 0.05, 'err_grad': 0.15,
+             'err_nac': 0.15, 'err_soc': 50.0})
 
 
 if __name__ == '__main__':

@@ -136,6 +136,123 @@ class TestStructureExemptions(unittest.TestCase):
         self.assertEqual(len(state.pmd.system.coordinates), 3)
         self.assertEqual(len(state.pmd.system.velocities), 3)
 
+    def _md_payload(self, title='md_case', initcond='0', ninitcond=1):
+        return {
+            'control': {'title': title, 'jobtype': 'md',
+                        'theory': ['pyscf'], 'silent': 1},
+            'molecule': {'charges': 0, 'multiplicity': 1,
+                         'ci': [1], 'spin': [0]},
+            'md': {'initcond': initcond, 'ninitcond': ninitcond,
+                   'step': 1, 'size': 20.67},
+            'pyscf': {'method': 'hf', 'basis': 'sto3g'},
+        }
+
+    def _write_xyz(self, path, symbols=('H', 'H')):
+        with open(path, 'w') as handle:
+            handle.write('%d\ngeometry\n' % len(symbols))
+            for index, symbol in enumerate(symbols):
+                handle.write('%s 0.0 0.0 %.6f\n' % (symbol, 0.74 * index))
+
+    def _write_velo(self, path, n=2):
+        with open(path, 'w') as handle:
+            for index in range(n):
+                handle.write('0.0 0.0 %.6f\n' % (0.001 * (index + 1)))
+
+    def test_md_initcond_zero_reads_title_xyz_and_title_velo(self):
+        self._write_xyz(os.path.join(self.work, 'md_zero.xyz'))
+        self._write_velo(os.path.join(self.work, 'md_zero.velo'))
+        config_, raw = self._pipeline(
+            self._md_payload('md_zero', initcond='0'))
+        self.assertEqual(config_.system.atoms, ['H', 'H'])
+        self.assertEqual(len(config_.system.coordinates), 2)
+        self.assertEqual(len(config_.system.velocities), 2)
+        from pyrai3md.workflow.initcond import resolve_initial_conditions
+        state = build_state(config_, raw_config=raw)
+        batch = resolve_initial_conditions(state)
+        self.assertEqual(len(batch), 1)
+        self.assertEqual(batch[0]['velocities'][1][2], 0.002)
+
+    def test_md_initcond_read_needs_only_title_init_xyz(self):
+        with open(os.path.join(self.work, 'md_read.init.xyz'), 'w') as handle:
+            handle.write('2\nframe0\nH 0.0 0.0 0.0 0.0 0.0 0.001\n'
+                         'H 0.0 0.0 0.74 0.0 0.0 0.002\n')
+            handle.write('2\nframe1\nH 0.0 0.0 0.1 0.0 0.0 0.003\n'
+                         'H 0.0 0.0 0.84 0.0 0.0 0.004\n')
+        config_, raw = self._pipeline(
+            self._md_payload('md_read', initcond='read', ninitcond=2))
+        self.assertEqual(config_.system.atoms, ['H', 'H'])
+        self.assertEqual(len(config_.system.coordinates), 2)
+        from pyrai3md.workflow.initcond import resolve_initial_conditions
+        state = build_state(config_, raw_config=raw)
+        __import__('pyrai3md.workflow.md', fromlist=['AIMD']).AIMD.prepare(state)
+        batch = resolve_initial_conditions(state)
+        self.assertEqual(len(batch), 2)
+        self.assertEqual(batch[1]['coordinates'][0][2], 0.1)
+        self.assertEqual(batch[1]['velocities'][1][2], 0.004)
+
+    def test_md_coord_overrides_the_default_init_xyz(self):
+        with open(os.path.join(self.work, 'md_override.init.xyz'), 'w') as handle:
+            handle.write('2\ndefault\nH 0.0 0.0 9.0 0.0 0.0 0.009\n'
+                         'H 0.0 0.0 9.7 0.0 0.0 0.009\n')
+        self._write_xyz(os.path.join(self.work, 'chosen.xyz'))
+        self._write_velo(os.path.join(self.work, 'chosen.velo'))
+        payload = self._md_payload('md_override', initcond='read')
+        payload['molecule']['coord'] = 'chosen.xyz'
+        config_, raw = self._pipeline(payload)
+        self.assertEqual(config_.system.coordinates[0][2], 0.0)
+        self.assertEqual(config_.system.velocities[0][2], 0.001)
+        self.assertNotEqual(config_.system.velocities[0][2], 0.009)
+        from pyrai3md.workflow.initcond import resolve_initial_conditions
+        state = build_state(config_, raw_config=raw)
+        batch = resolve_initial_conditions(state)
+        self.assertEqual(len(batch), 1)
+        self.assertEqual(batch[0]['velocities'][0][2], 0.001)
+
+    def test_md_coord_override_finds_same_base_velo(self):
+        self._write_xyz(os.path.join(self.work, 'geom.xyz'))
+        self._write_velo(os.path.join(self.work, 'geom.velo'))
+        payload = self._md_payload('md_geom', initcond='0')
+        payload['molecule']['coord'] = 'geom.xyz'
+        config_, _raw = self._pipeline(payload)
+        self.assertEqual(config_.system.velocities[1][2], 0.002)
+
+    def test_md_missing_velocity_file_is_refused(self):
+        self._write_xyz(os.path.join(self.work, 'md_nov.xyz'))
+        with self.assertRaises(FileNotFoundError) as caught:
+            self._pipeline(self._md_payload('md_nov', initcond='0'))
+        self.assertIn('md_nov.velo', str(caught.exception))
+
+        self._write_xyz(os.path.join(self.work, 'geom_nov.xyz'))
+        payload = self._md_payload('md_nov2', initcond='0')
+        payload['molecule']['coord'] = 'geom_nov.xyz'
+        with self.assertRaises(FileNotFoundError) as caught:
+            self._pipeline(payload)
+        self.assertIn('geom_nov.velo', str(caught.exception))
+
+    def test_md_missing_init_xyz_is_refused(self):
+        with self.assertRaises(FileNotFoundError) as caught:
+            self._pipeline(self._md_payload('md_missing', initcond='read'))
+        self.assertIn('md_missing.init.xyz', str(caught.exception))
+
+    def test_md_init_xyz_velocities_are_printed_in_the_heading(self):
+        with open(os.path.join(self.work, 'md_log.init.xyz'), 'w') as handle:
+            handle.write('2\nframe0\nH 0.0 0.0 0.0 0.0 0.0 0.001\n'
+                         'H 0.0 0.0 0.74 0.0 0.0 0.002\n')
+        payload = self._md_payload('md_log', initcond='read')
+        payload['atoms'] = ['H', 'H']
+        payload['coordinates'] = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.74]]
+        config_, raw = self._pipeline(payload)
+        self.assertEqual(config_.system.velocities[1][2], 0.002)
+        state = build_state(config_, raw_config=raw)
+        logger = RunLogger(state, log_dir=self.work)
+        logger.write_heading(state)
+        logger.finish('completed')
+        with open(logger.log_file) as handle:
+            text = handle.read()
+        system = text.split('&system')[1].split('&environment')[0]
+        self.assertIn('velocities', system)
+        self.assertIn('0.0020000000000000', system)
+
     def test_heading_omits_structure_never_read(self):
         config_, raw = self._pipeline(_payload('train', 'log_without_geom'))
         state = build_state(config_, raw_config=raw)

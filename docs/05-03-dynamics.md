@@ -67,10 +67,10 @@ The keywords, default values, and short descriptions are listed below. A † mar
 | fssh_force_hop | 0 | Sets the hopping random number to zero so that any positive probability hops. It is a debug switch, never used in production runs, and is isolated… |
 | fssh_profile | 0 | Turns on the function-level timing of the electronic kernels and writes the implementation table beside the run log. 0, the default, times nothing. |
 | perf_profile | 0 | Turns on the per-step phase table, which is written to pyrai3md_step.perf in the working directory. 0, the default, writes no table. |
-| md_maxenergy | None | Sets the energy deviation above which the trajectory stops, in Hartree, when the backend reports a prediction deviation. An empty value leaves the… |
-| md_maxgrad | None | Sets the gradient deviation above which the trajectory stops, in Hartree per Bohr. An empty value leaves the channel unjudged, and an adaptive md… |
-| md_maxnac | None | Sets the coupling deviation above which the trajectory stops, in Hartree per Bohr. An empty value leaves the channel unjudged, and an adaptive md… |
-| md_maxsoc | None | Sets the spin-orbit deviation above which the trajectory stops, in inverse centimetres. An empty value leaves the channel unjudged, and an adaptive… |
+| md_maxenergy | 0.05 | Sets the energy deviation above which the trajectory stops, in Hartree, when the backend reports a prediction deviation. A missing or None value falls back to this default… |
+| md_maxgrad | 0.15 | Sets the gradient deviation above which the trajectory stops, in Hartree per Bohr. A missing or None value falls back to this default, and an adaptive md… |
+| md_maxnac | 0.15 | Sets the coupling deviation above which the trajectory stops, in Hartree per Bohr. A missing or None value falls back to this default, and an adaptive md… |
+| md_maxsoc | 50.0 | Sets the spin-orbit deviation above which the trajectory stops, in inverse centimetres. A missing or None value falls back to this default, and an adaptive… |
 | md_maxpop | 0.01 | Sets the population tolerance: a population outside the interval from minus the tolerance to one plus the tolerance ends the trajectory after the… |
 | direct | 2000 | Sets the number of steps recorded one by one from the start: up to this step every frame is written. After it buffer decides the cadence, and the… |
 | buffer | 500 | Sets the recording cadence after the direct window: every buffer-th step is written, counted from the end of that window. The default is 500, the… |
@@ -113,7 +113,7 @@ Full descriptions for all available keywords are summarized below.
 
 **activestate** - Selects which gradients a step requests: 0 asks for every state and 1 asks for the active state only. Global surface hopping needs the all-state form, Landau-Zener hopping needs energies only, and fewest-switches hopping works with either.
 
-**initcond** - Selects where the initial conditions come from. 0, the default, and none use the geometry and velocities the state already carries, and with more than one trajectory the same condition is repeated. read and load take ninitcond frames from &lt;title&gt;.init.xyz, whose atom lines are an element symbol followed by six numbers, position in Angstrom and velocity in Bohr per atomic unit; fewer frames than asked for is an error and extra frames are truncated. wigner and boltzmann sample the frequency record &lt;title&gt;.freq.&lt;format&gt; at the target temperature, seeded by the global seed of the control section, and the legacy value 1 is read as wigner.
+**initcond** - Selects where the initial conditions come from. 0, the default, and none use the geometry and velocities the state already carries, and with more than one trajectory the same condition is repeated; when the input names no geometry, an md run reads &lt;title&gt;.xyz plus &lt;title&gt;.velo beside the input and reports a missing velocity file instead of starting from rest. read and load take ninitcond frames from &lt;title&gt;.init.xyz, whose atom lines are an element symbol followed by six numbers, position in Angstrom and velocity in Bohr per atomic unit; fewer frames than asked for is an error and extra frames are truncated. For both modes an explicit molecule coord overrides the default coordinate file (its same-base .velo file supplies velocities when the coordinate file carries none, and &lt;title&gt;.init.xyz is not required). wigner and boltzmann sample the frequency record &lt;title&gt;.freq.&lt;format&gt; at the target temperature, seeded by the global seed of the control section, and the legacy value 1 is read as wigner.
 
 **ninitcond** - Sets the number of trajectories, one per initial condition, and must be at least 1. Each trajectory is planned as its own task with its own runtime directory. With initcond 0 the trajectories repeat the same initial condition byte for byte.
 
@@ -187,15 +187,15 @@ Full descriptions for all available keywords are summarized below.
 
 **perf_profile** - Turns on the per-step phase table, which is written to pyrai3md_step.perf in the working directory. 0, the default, writes no table.
 
-**md_maxenergy** - Sets the energy deviation above which the trajectory stops, in Hartree, when the backend reports a prediction deviation. An empty value leaves the channel unjudged, and the md stage of an adaptive run has it overwritten from the adaptive section.
+**md_maxenergy** - Sets the energy deviation above which the trajectory stops, in Hartree, when the backend reports a prediction deviation. The default 0.05 matches the adaptive maxenergy default, so a plain NN md run always carries the resident guard; a missing or None value falls back to this default, and the md stage of an adaptive run has it overwritten from the adaptive section.
 
-**md_maxgrad** - Sets the gradient deviation above which the trajectory stops, in Hartree per Bohr. An empty value leaves the channel unjudged, and an adaptive md child reads the bound from its adaptive section instead.
+**md_maxgrad** - Sets the gradient deviation above which the trajectory stops, in Hartree per Bohr. The default 0.15 matches the adaptive maxgrad default; a missing or None value falls back to this default, and an adaptive md child reads the bound from its adaptive section instead.
 
-**md_maxnac** - Sets the coupling deviation above which the trajectory stops, in Hartree per Bohr. An empty value leaves the channel unjudged, and an adaptive md child reads the bound from its adaptive section instead.
+**md_maxnac** - Sets the coupling deviation above which the trajectory stops, in Hartree per Bohr. The default 0.15 matches the adaptive maxnac default; a missing or None value falls back to this default, and an adaptive md child reads the bound from its adaptive section instead.
 
-**md_maxsoc** - Sets the spin-orbit deviation above which the trajectory stops, in inverse centimetres. An empty value leaves the channel unjudged, and an adaptive md child reads the bound from its adaptive section instead.
+**md_maxsoc** - Sets the spin-orbit deviation above which the trajectory stops, in inverse centimetres. The default 50.0 matches the adaptive maxsoc default; a missing or None value falls back to this default, and an adaptive md child reads the bound from its adaptive section instead.
 
-**md_maxpop** - Sets the population tolerance of the resident guard, which is the one detection channel that is on by default. The interval read is minus the tolerance to one plus the tolerance, and the first population outside it ends the trajectory after the offending frame is written, with stop code 1. An empty value turns the guard off, and a negative or non-finite value is refused rather than reinterpreted, because a negative tolerance would move both ends inward and refuse every physical population. Unlike the four deviation thresholds, this bound is not overwritten in the md child of an adaptive run: the parent reads the stop code and only decides whether to collect the structure.
+**md_maxpop** - Sets the population tolerance of the resident guard, which is on by default alongside the four prediction-deviation thresholds. The interval read is minus the tolerance to one plus the tolerance, and the first population outside it ends the trajectory after the offending frame is written, with stop code 1. An empty value turns the guard off, and a negative or non-finite value is refused rather than reinterpreted, because a negative tolerance would move both ends inward and refuse every physical population. Unlike the four deviation thresholds, this bound is not overwritten in the md child of an adaptive run: the parent reads the stop code and only decides whether to collect the structure.
 
 **direct** - Sets the number of steps recorded one by one from the start: up to this step every frame is written. After it buffer decides the cadence, and the default is 2000.
 
@@ -209,6 +209,6 @@ Full descriptions for all available keywords are summarized below.
 
 **multipool** - Sets the number of pool workers of this workflow fan-out, at least 1. It is the width of the pool and not the number of units; the default 1 keeps the fan-out serial.
 
-The four deviation thresholds md_maxenergy, md_maxgrad, md_maxnac and md_maxsoc judge only the deviation keys a backend reports, so a molecular-mechanics or quantum-chemistry run whose provider reports none leaves them all unjudged. The last three keywords of the table are shared with every other workflow section: multitask and remotetask choose how the units of a run are executed and multipool chooses the width of the pool.
+The four deviation thresholds md_maxenergy, md_maxgrad, md_maxnac and md_maxsoc judge only the deviation keys a backend reports; their defaults match the adaptive max* defaults, so a plain NN md run stops on excessive prediction deviation out of the box, while a molecular-mechanics or quantum-chemistry run whose provider reports none never trips them. The last three keywords of the table are shared with every other workflow section: multitask and remotetask choose how the units of a run are executed and multipool chooses the width of the pool.
 
 The retired spellings of this section, among them restart, addstep, record, thermo and popreset, are not accepted: each is refused with the keyword that replaced it, and the differences are collected in [Appendix E](appendix-e-migrating-pyrai2md-inputs.html).

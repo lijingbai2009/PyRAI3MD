@@ -39,11 +39,12 @@ import numpy as np
 
 from .base import Workflow
 from .records.deviation import (
-    fetch_deviations, judge_deviations, merge_deviations)
+    deviation_label, fetch_deviations, judge_deviations, merge_deviations)
+from ..schema.config import DEFAULT_MD_DEVIATION_THRESHOLDS
 from .records.analysis import gap_pairs
 from .records.population import population_bad, state_population
-from .initcond import (adopt_initial_conditions, normalize_initcond,
-                       resolve_initial_conditions)
+from .initcond import (adopt_initial_conditions, adopt_initial_structure,
+                       normalize_initcond, resolve_initial_conditions)
 from .records.output import MdOutputWriter
 from .records.diagnostics import (check_recorded_step,
                                   summary as diagnostics_summary)
@@ -335,6 +336,11 @@ class AIMD(Workflow):
     remotetask = False
 
     @classmethod
+    def prepare(cls, state):
+        """Adopt atom labels/geometry from the initcond source when absent."""
+        return adopt_initial_structure(state)
+
+    @classmethod
     def state_kwargs(cls, state):
         """Read the propagation parameters from the ``&md`` section.
 
@@ -345,16 +351,21 @@ class AIMD(Workflow):
         if dynamics is None:
             return {}
         # The md chain takes its detection thresholds from the &md block;
-        # None means the channel is not judged. An adaptive md child has
-        # already had these overwritten from &adaptive's max* by the parent.
-        thresholds = {
-            'err_energy': getattr(dynamics, 'md_maxenergy', None),
-            'err_grad': getattr(dynamics, 'md_maxgrad', None),
-            'err_nac': getattr(dynamics, 'md_maxnac', None),
-            'err_soc': getattr(dynamics, 'md_maxsoc', None),
-        }
-        thresholds = {key: float(value) for key, value in thresholds.items()
-                      if value is not None}
+        # the schema defaults match &adaptive's max* defaults, so a plain
+        # NN md run carries the resident deviation guard too. A None value
+        # falls back to that default rather than switching the guard off.
+        # An adaptive md child has already had these overwritten from
+        # &adaptive's max* by the parent.
+        thresholds = {}
+        for key, attribute in (
+                ('err_energy', 'md_maxenergy'),
+                ('err_grad', 'md_maxgrad'),
+                ('err_nac', 'md_maxnac'),
+                ('err_soc', 'md_maxsoc')):
+            value = getattr(dynamics, attribute, None)
+            if value is None:
+                value = DEFAULT_MD_DEVIATION_THRESHOLDS[key]
+            thresholds[key] = float(value)
         runtime = getattr(state, 'runtime', None)
         # The tracked geometry is a per-run constant read off the same state.
         # `tracker.plan` is the reader the schema validator calls too, so a
@@ -385,11 +396,16 @@ class AIMD(Workflow):
                          **kwargs)
         self.dt = float(dt)
         self.sfhp = str(sfhp)
-        # Detection thresholds of this run, keyed by the err_* names. Empty
-        # means no channel is judged: a QM md run carries none, a plain NN
-        # md run gets them from &md's md_max*, and an adaptive child has
-        # them overwritten from &adaptive by the parent workflow.
-        self.deviation_thresholds = dict(deviation_thresholds or {})
+        # Detection thresholds of this run, keyed by the err_* names. The
+        # guard is always active: a missing entry falls back to the shared
+        # default, so neither an omitted keyword nor a programmatic None
+        # can leave a trajectory unguarded. An adaptive child gets its four
+        # values from &adaptive by the parent workflow.
+        effective = dict(DEFAULT_MD_DEVIATION_THRESHOLDS)
+        for key, value in (deviation_thresholds or {}).items():
+            effective[key] = (DEFAULT_MD_DEVIATION_THRESHOLDS.get(key, value)
+                              if value is None else value)
+        self.deviation_thresholds = effective
         # Geometry tracking declaration (utilities/tracker.py::plan) and the
         # population tolerance. None means the corresponding guard is off: no
         # declaration, or `check_population 0`.
@@ -886,7 +902,8 @@ class AIMD(Workflow):
                 reasons.append(population_reason)
             if stop_keys:
                 reasons.append('%s over the max threshold'
-                               % ', '.join(stop_keys))
+                               % ', '.join(deviation_label(key)
+                                           for key in stop_keys))
             reasons = [reason for reason in reasons if reason]
             # The checkpoint override in tests/subclasses keeps its
             # one-argument signature; the guards' final-frame request
@@ -897,7 +914,7 @@ class AIMD(Workflow):
             if reasons:
                 # The legacy early-stop vocabulary, extended with a normal
                 # code: 1 ill population, 2 dissociation (a tracked geometry
-                # bound), 3 prediction error above the md_max* thresholds. A
+                # bound), 3 prediction deviation above the md_max* thresholds. A
                 # step that violates more than one reports the first of that
                 # order, while the sentence below still names every reason.
                 code = 0

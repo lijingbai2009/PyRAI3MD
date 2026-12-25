@@ -290,6 +290,37 @@ def adopt_initial_conditions(batch, natom):
     return adopted
 
 
+def _initial_source(state):
+    """Interface-resolved md source files attached to one state."""
+    source = getattr(state, 'initial_condition_files', None)
+    return source if isinstance(source, dict) else {}
+
+
+def _read_condition_source(source):
+    """Read frames from one interface-resolved md source mapping."""
+    coord_file = source.get('coord')
+    if not coord_file or not os.path.isfile(coord_file):
+        raise FileNotFoundError(
+            "Initial condition file not found: %s" % coord_file)
+    if source.get('combined'):
+        return _read_init_frames(coord_file)
+    from ..utilities.io import read_coord, read_float_from_text
+    base = os.path.splitext(coord_file)[0]
+    atoms, coordinates, _ignored = read_coord(base)
+    symbols = [str(atom) for atom in np.asarray(atoms).flatten()]
+    velo_file = source.get('velo')
+    if not velo_file or not os.path.isfile(velo_file):
+        raise FileNotFoundError(
+            "Velocity file not found for %s: %s" % (coord_file, velo_file))
+    velocities = np.asarray(read_float_from_text(velo_file), dtype=np.float64)
+    if velocities.shape != coordinates.shape:
+        raise ValueError(
+            "velocity file %s has shape %s but %s has %d atom(s) "
+            "(expected %s)" % (velo_file, velocities.shape, coord_file,
+                               len(symbols), coordinates.shape))
+    return symbols, [(coordinates, velocities)]
+
+
 def resolve_initial_conditions(state):
     """Resolve the trajectory starting points of one md run.
 
@@ -336,12 +367,18 @@ def resolve_initial_conditions(state):
                 for _ in range(ninitcond)]
 
     if initcond in ('read', 'load'):
-        init_path = '%s.init.xyz' % title
-        frames = read_init_xyz(init_path)
+        source = _initial_source(state)
+        if source.get('coord'):
+            source_label = source['coord']
+            _symbols, frames = _read_condition_source(source)
+        else:
+            init_path = '%s.init.xyz' % title
+            source_label = init_path
+            frames = read_init_xyz(init_path)
         if len(frames) < ninitcond:
             raise ValueError(
                 "%s carries %d frames but ninitcond=%d" % (
-                    init_path, len(frames), ninitcond))
+                    source_label, len(frames), ninitcond))
         return [{'coordinates': coords.tolist(),
                  'velocities': velos.tolist()}
                 for coords, velos in frames[:ninitcond]]
@@ -367,7 +404,11 @@ def initial_condition_geometry(state):
     initcond = normalize_initcond(dynamics.initcond)
     title = str(getattr(state.pmd.control, 'title', '') or 'pyrai3md')
     if initcond in ('read', 'load'):
-        symbols, frames = _read_init_frames('%s.init.xyz' % title)
+        source = _initial_source(state)
+        if source.get('coord'):
+            symbols, frames = _read_condition_source(source)
+        else:
+            symbols, frames = _read_init_frames('%s.init.xyz' % title)
         coordinates, velocities = frames[0]
         return list(symbols), coordinates, velocities
     if initcond in ('wigner', 'boltzmann'):

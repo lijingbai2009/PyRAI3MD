@@ -293,12 +293,12 @@ potential has, so the skill reports it: one number per **computed**
 property, the largest spread over that property's components, in the
 property's own unit.
 
-| property | deviation key | unit |
-|---|---|---|
-| `energy` | `err_energy` | Hartree |
-| `gradient` | `err_grad` | Hartree/Bohr |
-| `nac` | `err_nac` | Hartree/Bohr |
-| `soc` | `err_soc` | cm-1 |
+| property | result key | printed label | unit |
+|---|---|---|---|
+| `energy` | `err_energy` | `dev_energy` | Hartree |
+| `gradient` | `err_grad` | `dev_grad` | Hartree/Bohr |
+| `nac` | `err_nac` | `dev_nac` | Hartree/Bohr |
+| `soc` | `err_soc` | `dev_soc` | cm-1 |
 
 A maximum, not a mean, because the framework compares it against a
 threshold — `&adaptive maxenergy/maxgrad/maxnac/maxsoc` — and a guard has to
@@ -317,7 +317,7 @@ Two records are written per step into the calculation directory:
   reported scalars can be re-derived rather than trusted.
 
 The framework's report then prints what the backend returned, in its
-`&prediction error` block, with the threshold and whether it was exceeded
+`&prediction deviation` block, with the threshold and whether it was exceeded
 (`utilities/print_results.py:_format_prediction_error`). The key names are
 a contract across the boundary, and
 `qualification/verification/test_deviation.py::TestProducerChannelAgreement`

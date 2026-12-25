@@ -510,7 +510,7 @@ than what it found.
 
 | Level | Result-block content |
 |---|---|
-| 0 | step header; electronic and kinetic energy; constraint energies and geometry; energy contributions/composite; prediction error; `&optimization setup` and `&optimization progress`; ML records; outcome banners |
+| 0 | step header; electronic and kinetic energy; constraint energies and geometry; energy contributions/composite; prediction deviation; `&optimization setup` and `&optimization progress`; ML records; outcome banners |
 | 1 | + coordinates, `&cell`, background charges, electronic state, region charge/spin |
 | 2 | + population, velocities, gradient, NAC, SOC, dipole/transition dipole, thermodynamics, frequencies, normal modes, thermo corrections, stress, ensemble |
 | 3 | + hessian, every `Not computed` marker, rejected path probes |
@@ -703,7 +703,7 @@ Content level: the content level of the result block is controlled by
 `control.verbose` (default 2):
 
 - at `verbose 0` only the progress/error blocks are printed: step header, energies,
-  constraint decomposition, energy contributions, prediction error, and the
+  constraint decomposition, energy contributions, prediction deviation, and the
   optimization setup/progress tables;
 - at `verbose 1` the structure is added: coordinates, `&cell`, background charges,
   electronic state and region charge/spin;

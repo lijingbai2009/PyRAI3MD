@@ -146,6 +146,13 @@ def build_state(config, raw_config=None):
     # (jobtype/system/results are derived from it via properties)
     state.pmd = config
 
+    # Interface-resolved md initial-condition source files (coord/velo and
+    # whether the coordinate file carries velocities) travel on the state so
+    # the md workflow resolves the same override the parser read.
+    source = (raw_config or {}).get('_initial_condition_files')
+    if isinstance(source, dict) and source:
+        state.initial_condition_files = dict(source)
+
     # Resolve task queue and register tasks
     skills = maestro.resolve_skills(config)
     from ..planning.assembly import build_task_queue

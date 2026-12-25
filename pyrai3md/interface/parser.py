@@ -263,6 +263,224 @@ def _section_path(value):
     return value if isinstance(value, str) else ''
 
 
+def _md_initcond_mode(raw_config):
+    """Initial-condition mode of an md input, before schema validation."""
+    value = _section_value(raw_config, ('md', 'dynamics'), 'initcond')
+    key = str(value if value is not None else '').strip().lower()
+    if key == '1':
+        key = 'wigner'
+    return key or '0'
+
+
+def _md_title(raw_config, input_file):
+    """The title naming an md run's default initial-condition files."""
+    value = _section_value(raw_config, ('control',), 'title')
+    title = str(value).strip() if value is not None else ''
+    if title:
+        return title
+    return os.path.splitext(os.path.basename(input_file))[0]
+
+
+def _md_existing_file(path, input_file):
+    """Resolve an explicit md file path in the cwd or beside the input."""
+    if not path:
+        return None
+    if os.path.isfile(path):
+        return os.path.abspath(path)
+    directory = os.path.dirname(os.path.abspath(input_file))
+    beside = os.path.join(directory, path)
+    if os.path.isfile(beside):
+        return os.path.abspath(beside)
+    return None
+
+
+def _md_named_file(name, suffix, input_file):
+    """Find `<name><suffix>`, beside the input first, then in the cwd."""
+    filename = '%s%s' % (name, suffix)
+    directory = os.path.dirname(os.path.abspath(input_file))
+    candidates = [os.path.join(directory, filename), filename]
+    for path in candidates:
+        if os.path.isfile(path):
+            return os.path.abspath(path)
+    return None
+
+
+def _md_input_file(suffix, input_file):
+    """Old same-basename fallback: `<input stem><suffix>`."""
+    path = os.path.splitext(os.path.abspath(input_file))[0] + suffix
+    return os.path.abspath(path) if os.path.isfile(path) else None
+
+
+def _coord_has_velocities(path):
+    """Whether an XYZ file's atom rows already carry velocities (6 numbers)."""
+    try:
+        with open(path) as handle:
+            lines = handle.read().splitlines()
+        if len(lines) < 3:
+            return False
+        natom = int(lines[0].split()[0])
+        rows = [line.split() for line in lines[2:2 + natom]
+                if line.strip()]
+    except (OSError, IndexError, ValueError):
+        return False
+    if natom < 1 or len(rows) != natom:
+        return False
+    return all(len(row) >= 7 for row in rows)
+
+
+def _md_velocity_file(coord_file, molecule_velo):
+    """Resolve the velocity file of an md coordinate source."""
+    if molecule_velo:
+        return os.path.abspath(molecule_velo)
+    base = os.path.splitext(coord_file)[0]
+    for suffix in ('.velo', '.velocity.xyz'):
+        candidate = base + suffix
+        if os.path.isfile(candidate):
+            return os.path.abspath(candidate)
+    return None
+
+
+def _read_md_source(coord_file, combined, velo_file):
+    """Read one coordinate/velocity source for md."""
+    import numpy as np
+    from ..utilities.io import read_coord, read_float_from_text
+
+    if combined:
+        from ..workflow.initcond import read_init_symbols, read_init_xyz
+        symbols = read_init_symbols(coord_file)
+        frames = read_init_xyz(coord_file)
+        coordinates, velocities = frames[0]
+        return list(symbols), coordinates, velocities
+
+    base = os.path.splitext(coord_file)[0]
+    atoms, coordinates, _ignored = read_coord(base)
+    symbols = [str(atom) for atom in np.asarray(atoms).flatten()]
+    velocities = np.asarray(read_float_from_text(velo_file), dtype=float)
+    if velocities.shape != coordinates.shape:
+        raise ValueError(
+            "velocity file %s has shape %s but %s has %d atom(s) (expected %s)"
+            % (velo_file, velocities.shape, coord_file,
+               len(symbols), coordinates.shape))
+    return symbols, coordinates, velocities
+
+
+def _store_md_geometry(raw_config, symbols, coordinates, velocities):
+    """Write a resolved md starting point into the raw configuration."""
+    raw_config['atoms'] = list(symbols)
+    raw_config['coordinates'] = coordinates.tolist()
+    raw_config['velocities'] = velocities.tolist()
+
+
+def _load_md_coordinate_file(raw_config, input_file, inline=False):
+    """Resolve md geometry/velocity sources from initcond and coord/velo.
+
+    For jobtype md the initial-condition mode decides the default files:
+
+    - initcond 0/none: `<title>.xyz` plus `<title>.velo` (same-base
+      `.velocity.xyz` accepted);
+    - initcond read/load: `<title>.init.xyz` (coordinates + velocities);
+    - initcond wigner/boltzmann: no coordinate file is required here; the
+      frequency record supplies the samples.
+
+    `&molecule coord` overrides the default coordinate file for every mode
+    that reads one. When that file does not carry velocities itself, the
+    same-base `.velo`/`.velocity.xyz` file (or `&molecule velo`) is used;
+    a missing velocity file for md is an error instead of zero velocities.
+    """
+    from ..utilities.io import read_coord
+
+    molecule = raw_config.get('molecule', {})
+    if not isinstance(molecule, dict):
+        molecule = {}
+    coord_raw = _section_path(molecule.get('coord', ''))
+    velo_raw = _section_path(molecule.get('velo', ''))
+    coord_path = _md_existing_file(coord_raw, input_file)
+    if coord_raw and coord_path is None:
+        raise FileNotFoundError(
+            "Coordinate file not found: %s" % coord_raw)
+    velo_path = _md_existing_file(velo_raw, input_file)
+    if velo_raw and velo_path is None:
+        raise FileNotFoundError(
+            "Velocity file not found: %s" % velo_raw)
+
+    initcond = _md_initcond_mode(raw_config)
+    title = _md_title(raw_config, input_file)
+
+    def resolve_override():
+        coord_file = coord_path
+        combined = _coord_has_velocities(coord_file)
+        velo_file = None if combined else _md_velocity_file(
+            coord_file, velo_path)
+        if not combined and velo_file is None:
+            base = os.path.splitext(coord_file)[0]
+            raise FileNotFoundError(
+                "Velocity file not found for %s: expected %s.velo or "
+                "%s.velocity.xyz (or &molecule velo)"
+                % (coord_file, base, base))
+        symbols, coordinates, velocities = _read_md_source(
+            coord_file, combined, velo_file)
+        _store_md_geometry(raw_config, symbols, coordinates, velocities)
+        raw_config['_initial_condition_files'] = {
+            'coord': coord_file, 'velo': velo_file, 'combined': combined}
+        return raw_config
+
+    if initcond in ('read', 'load'):
+        if coord_path:
+            return resolve_override()
+        init_file = _md_named_file(title, '.init.xyz', input_file)
+        if init_file is None:
+            init_file = _md_input_file('.init.xyz', input_file)
+        if init_file is None:
+            if inline:
+                return raw_config
+            raise FileNotFoundError(
+                "Initial condition file not found for md initcond=%r: "
+                "expected %s.init.xyz" % (initcond, title))
+        symbols, coordinates, velocities = _read_md_source(
+            init_file, True, None)
+        _store_md_geometry(raw_config, symbols, coordinates, velocities)
+        raw_config['_initial_condition_files'] = {
+            'coord': init_file, 'velo': None, 'combined': True}
+        return raw_config
+
+    if initcond in ('wigner', 'boltzmann'):
+        if coord_path:
+            return resolve_override()
+        return raw_config
+
+    if initcond in ('0', 'none'):
+        if coord_path:
+            return resolve_override()
+        if inline:
+            return raw_config
+        coord_file = _md_named_file(title, '.xyz', input_file)
+        if coord_file is None:
+            coord_file = _md_input_file('.xyz', input_file)
+        if coord_file is None:
+            raise FileNotFoundError(
+                "Coordinate file not found for md initcond=%r: expected "
+                "%s.xyz" % (initcond, title))
+        combined = _coord_has_velocities(coord_file)
+        velo_file = None if combined else _md_velocity_file(
+            coord_file, velo_path)
+        if not combined and velo_file is None:
+            base = os.path.splitext(coord_file)[0]
+            raise FileNotFoundError(
+                "Velocity file not found for %s: expected %s.velo or "
+                "%s.velocity.xyz (or &molecule velo)"
+                % (coord_file, base, base))
+        symbols, coordinates, velocities = _read_md_source(
+            coord_file, combined, velo_file)
+        _store_md_geometry(raw_config, symbols, coordinates, velocities)
+        raw_config['_initial_condition_files'] = {
+            'coord': coord_file, 'velo': velo_file, 'combined': combined}
+        return raw_config
+
+    # Unrecognized initcond: let the schema/workflow report it; do not
+    # silently fall back to a generic coordinate-file route.
+    return raw_config
+
+
 def _load_coordinate_file(raw_config, input_file):
     """Resolve coordinate and velocity files for the calculation.
 
@@ -279,6 +497,9 @@ def _load_coordinate_file(raw_config, input_file):
     - Fallback: look for same-basename .velo or .velocity.xyz.
     - If no velocity file found -- fill with zeros.
 
+    Jobtype md resolves its files from the ``initcond`` mode instead; see
+    `_load_md_coordinate_file`.
+
     Parameters
     ----------
     raw_config : dict
@@ -293,8 +514,14 @@ def _load_coordinate_file(raw_config, input_file):
     """
     from ..utilities.io import read_coord
 
+    inline = bool(raw_config.get('atoms'))
+
+    if 'md' in _jobtype_tokens(raw_config):
+        return _load_md_coordinate_file(raw_config, input_file,
+                                       inline=inline)
+
     # Skip if atoms already specified (config.json, customized pmd_env.yaml)
-    if raw_config.get('atoms'):
+    if inline:
         return raw_config
 
     # Extract coord/velo paths from &molecule section
@@ -462,6 +689,8 @@ def _needs_structure(raw_config):
         initcond = _section_value(raw_config, ('md', 'dynamics'), 'initcond')
         mode = str(initcond or '0').strip().lower()
         return mode not in _ADAPTIVE_STRUCTURE_SOURCES
+    if 'md' in tokens:
+        return _md_initcond_mode(raw_config) not in _ADAPTIVE_STRUCTURE_SOURCES
     return True
 
 

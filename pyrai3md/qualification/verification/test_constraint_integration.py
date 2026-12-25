@@ -175,6 +175,10 @@ class TestClassicInput(unittest.TestCase):
             for symbol, row in zip(ATOMS, COORDS):
                 handle.write('%s %12.6f %12.6f %12.6f\n'
                              % (symbol, row[0], row[1], row[2]))
+        with open(os.path.join(directory, 'constraint_classic.velo'),
+                  'w') as handle:
+            for _index in range(3):
+                handle.write('0.0 0.0 0.0\n')
         with open(source, 'w') as handle:
             handle.write(CLASSIC_INPUT)
         sections = parse_input(source)

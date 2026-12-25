@@ -47,7 +47,7 @@ from ..utilities.print_results import (
 STOP_CODE_MEANINGS = {
     1: 'ill state population',
     2: 'dissociation: tracked geometry bound crossed',
-    3: 'prediction error above threshold',
+    3: 'prediction deviation above threshold',
     4: 'calculation failed',
 }
 
@@ -632,7 +632,7 @@ class RunLogger:
         thresholds : dict or None
             Deviation thresholds keyed by the err_* result keys;
             forwarded to the result block formatter so the
-            prediction error section carries the exceeded TRUE/FALSE
+            prediction deviation section carries the exceeded TRUE/FALSE
             judgment (iterative dynamics only).
         """
         snapshot = snapshot or {}

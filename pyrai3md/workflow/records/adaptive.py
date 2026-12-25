@@ -401,7 +401,7 @@ def screen_trajectory(traj_id, frames, maxima, minima, maxsample,
         goes to the reference calculation.
     stop_code : int
         The md stop code of this trajectory (0 normal, 1 ill population,
-        2 dissociation, 3 prediction error).
+        2 dissociation, 3 prediction deviation).
     check_energy_order, gap_tolerance : bool, float
         Same-spin level-order rule.
     atoms : sequence or None

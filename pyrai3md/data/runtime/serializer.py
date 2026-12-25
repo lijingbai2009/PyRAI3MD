@@ -293,6 +293,8 @@ def _restore_center_model(state):
         # A legacy .rt predates ONIOM charge management; it restarts
         # without a bound store (charge management stays off).
         state.charge_store = None
+    if not hasattr(state, 'initial_condition_files'):
+        state.initial_condition_files = None
 
     # Consistency guard: a bound plan sizes the electronic carrier to
     # exactly C entries (one independent array group per center).

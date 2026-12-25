@@ -448,10 +448,12 @@ class TestEarlyStop(unittest.TestCase):
         state.pmd.results = {}
         self.assertEqual(workflow._stop_deviations(state), [])
 
-    def test_no_threshold_leaves_every_channel_unjudged(self):
+    def test_the_guard_is_always_on_with_default_thresholds(self):
         from pyrai3md.workflow.md import AIMD
         state = SimpleNamespace(pmd=SimpleNamespace(
             results={'err_grad': 9.0}))
+        self.assertEqual(AIMD()._stop_deviations(state), ['err_grad'])
+        state.pmd.results = {'err_grad': 0.0}
         self.assertEqual(AIMD()._stop_deviations(state), [])
 
 
