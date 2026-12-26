@@ -169,6 +169,7 @@ OPTIMIZE_TYPES = {
     'opt_pressure': 'f', 'opt_cell_coupling': 's',
     'opt_trust_radius': 'f',
     'opt_use_rfo': 'b',
+    'opt_use_nac': 'b',
     # Scalar or one index per center; the list spelling is read by the
     # explicit branch in `_convert_types` below, because 'il' would turn a
     # single-token value into a one-entry list and the scalar path of a

@@ -6374,6 +6374,9 @@ optimize:
   # same pair `molecule.coupling: 1 2` declares 1-based.
   state_i: 0
   state_j: 1
+  # The derivative coupling is opt-in (default off): this case spans its
+  # branching plane on the Molcas NAC of the declared pair.
+  use_nac: true
   optimize_cell: true
   opt_cell_coupling: anisotropic
   maxit: 2

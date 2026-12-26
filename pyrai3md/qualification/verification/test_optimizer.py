@@ -539,6 +539,21 @@ class TestGetOptimizerFrameworkOnly(unittest.TestCase):
         with self.assertRaises(ValueError):
             Optimize(calculator=calc)
 
+    def test_optimize_workflow_passes_the_nac_switch_to_meci(self):
+        from pyrai3md.workflow.optimize import Optimize
+        calc = _SkillMockCalculator()
+        state = _make_state()
+        state.pmd.optimize.opt_method = 'meci'
+        state.pmd.optimize.opt_state_i = 0
+        state.pmd.optimize.opt_state_j = 1
+        calc.state = state
+        state.pmd.optimize.opt_use_nac = False
+        default = Optimize(calculator=calc)
+        self.assertFalse(default.optimizer.uses_derivative_coupling)
+        state.pmd.optimize.opt_use_nac = True
+        enabled = Optimize(calculator=calc)
+        self.assertTrue(enabled.optimizer.uses_derivative_coupling)
+
 
 
 
@@ -573,6 +588,36 @@ class TestMethodReadingsForLogAndStatus(unittest.TestCase):
                 {'Negative Modes (model)': 1.0,
                  'Mode Eigenvalue (model)': -0.02}),
             (1.0, -0.02))
+
+    def test_the_nac_switch_off_drops_the_coupling_direction(self):
+        from types import SimpleNamespace
+        from pyrai3md.workflow.optimizer.meci import MECIOptimizer
+
+        state = SimpleNamespace(
+            result={
+                'energy': [-1.0, -0.99],
+                'gradient': np.asarray([[[0.0, 0.0, 0.0]],
+                                        [[1.0, 0.0, 0.0]]]).tolist(),
+                'nac': np.asarray([[[0.0, 1.0, 0.0]]]).tolist(),
+            },
+            pmd=SimpleNamespace(
+                system=SimpleNamespace(nac_pair_map=[[0, 1]])))
+        on = MECIOptimizer(active_state=0, active_state_j=1, use_nac=True)
+        _energy, _gradient = on._objective(state, state.result)
+        self.assertEqual(on.last_crossing['directions'],
+                         ['gap', 'coupling'])
+        self.assertIsNotNone(on.last_crossing['coupling_norm'])
+
+        off = MECIOptimizer(active_state=0, active_state_j=1, use_nac=False)
+        _energy, _gradient = off._objective(state, state.result)
+        self.assertEqual(off.last_crossing['directions'], ['gap'])
+        self.assertIsNone(off.last_crossing['coupling_norm'])
+
+        from pyrai3md.workflow.optimizer import get_optimizer
+        self.assertFalse(
+            get_optimizer('meci', use_nac=False).uses_derivative_coupling)
+        self.assertTrue(
+            get_optimizer('meci').uses_derivative_coupling)
 
     def test_the_crossing_reports_gap_and_coupling(self):
         from pyrai3md.workflow.optimizer.meci import MECIOptimizer

@@ -1518,7 +1518,8 @@ class TestCrossingRequestsTheCoupling(unittest.TestCase):
         from pyrai3md.kernel.environment import Environment
         Environment().initialize()
 
-    def _jobtypes(self, method, theory=('molcas', 'lammps'), i=0, j=1):
+    def _jobtypes(self, method, theory=('molcas', 'lammps'), i=0, j=1,
+                  use_nac=False):
         from pyrai3md.data.build import build_state
         from pyrai3md.schema.config import PyRAIConfig
         config = PyRAIConfig()
@@ -1546,13 +1547,14 @@ class TestCrossingRequestsTheCoupling(unittest.TestCase):
         config.optimize.opt_method = method
         config.optimize.opt_state_i = i
         config.optimize.opt_state_j = j
+        config.optimize.opt_use_nac = bool(use_nac)
         state = build_state(config)
         return {task.get('qmmm_role') or task['skill_name']:
                 task['config']['skill_config'].get('jobtype')
                 for _, task in state.iter_tasks()}
 
     def test_meci_asks_and_the_classical_legs_do_not(self):
-        jobs = self._jobtypes('meci')
+        jobs = self._jobtypes('meci', use_nac=True)
         self.assertEqual(jobs['qm'], 'energy gradient nac')
         # The token rides on the leg that can answer it. A force field has no
         # derivative coupling, and handing it one spells a jobtype its own
@@ -1560,13 +1562,22 @@ class TestCrossingRequestsTheCoupling(unittest.TestCase):
         self.assertEqual(jobs['field'], 'energy gradient field')
         self.assertEqual(jobs['energy'], 'energy gradient qmmm')
 
+    def test_meci_without_the_switch_asks_no_coupling(self):
+        # `use_nac` is opt-in and defaults to false: the QM leg receives the
+        # same plain gradient jobtype as the classical legs.
+        jobs = self._jobtypes('meci')
+        self.assertEqual(jobs['qm'], 'energy gradient')
+        self.assertEqual(jobs['field'], 'energy gradient field')
+        self.assertEqual(jobs['energy'], 'energy gradient qmmm')
+
     def test_mecp_never_asks(self):
         # A spin-forbidden pair has no derivative coupling to span the plane
         # with, and the optimizer says so through `uses_derivative_coupling`.
-        self.assertEqual(self._jobtypes('mecp')['qm'], 'energy gradient')
+        self.assertEqual(self._jobtypes('mecp', use_nac=True)['qm'],
+                         'energy gradient')
 
     def test_a_skill_without_couplings_is_not_asked(self):
-        jobs = self._jobtypes('meci', theory=('xtb',))
+        jobs = self._jobtypes('meci', theory=('xtb',), use_nac=True)
         self.assertEqual(list(jobs.values()), ['energy gradient'])
 
 

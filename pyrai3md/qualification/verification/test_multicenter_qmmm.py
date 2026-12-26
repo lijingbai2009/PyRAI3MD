@@ -365,7 +365,8 @@ class TestMulticenterQmmmCrossingChannels(unittest.TestCase):
 
     NATOM = 7
 
-    def _state(self, method=None, jobtype='optimize', centers=2):
+    def _state(self, method=None, jobtype='optimize', centers=2,
+               use_nac=False):
         import os
         import tempfile
         from pyrai3md.data.build import build_state
@@ -403,18 +404,29 @@ class TestMulticenterQmmmCrossingChannels(unittest.TestCase):
             config.optimize.opt_method = method
             config.optimize.opt_state_i = 0
             config.optimize.opt_state_j = 1
+            config.optimize.opt_use_nac = bool(use_nac)
         return build_state(config)
 
     def test_an_optimize_carrier_plans_the_coupling(self):
-        # Nothing in this input spells `nac`: the request is the optimizer's
-        # own, and it reaches the queue as a capability of the QM duty. It
-        # plans now - the pair is per center, not across centers.
-        state = self._state(method='meci')
+        # With `use_nac` on, the request is the optimizer's own and reaches
+        # the queue as a capability of the QM duty; the pair is per center,
+        # not across centers.
+        state = self._state(method='meci', use_nac=True)
         caps = [task.get('capabilities') for task in state.theory
                 if task.get('qmmm_role') == 'qm']
         self.assertTrue(caps)
         for entry in caps:
             self.assertIn('nac', entry)
+
+    def test_meci_without_the_switch_plans_no_coupling(self):
+        # The default is off: a MECI with no `use_nac` runs on the gradient
+        # difference alone and asks no backend for NAC.
+        state = self._state(method='meci')
+        caps = [task.get('capabilities') for task in state.theory
+                if task.get('qmmm_role') == 'qm']
+        self.assertTrue(caps)
+        for entry in caps:
+            self.assertNotIn('nac', entry)
 
     def test_mecp_plans_its_pair_per_center_too(self):
         # `mecp` asks for no coupling at all; what it needs is a pair, and each
@@ -428,7 +440,7 @@ class TestMulticenterQmmmCrossingChannels(unittest.TestCase):
         # `multiscale_qmmm_meci.yaml` and `_mecp.yaml` are shipped and have
         # been green in the test environment, so a one-center run must still get its
         # coupling duty built.
-        state = self._state(method='meci', centers=1)
+        state = self._state(method='meci', centers=1, use_nac=True)
         roles = [task.get('qmmm_role') for task in state.theory]
         self.assertEqual(roles, ['field', 'qm', 'energy'])
         self.assertIn('nac', state.theory[1].get('capabilities'))

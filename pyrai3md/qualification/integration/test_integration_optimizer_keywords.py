@@ -68,6 +68,7 @@ VALUES = {
     'opt_pressure': (1700.0, 'pressure_au'),
     'opt_cell_coupling': ('isotropic', 'cell_coupling'),
     'opt_use_rfo': (True, 'use_rfo'),
+    'opt_use_nac': (True, None),
     'opt_trust_radius': (0.125, 'trust_radius'),
 }
 

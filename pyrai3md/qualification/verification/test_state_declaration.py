@@ -219,10 +219,19 @@ class TestEveryInputNeedReachesThePlanner(unittest.TestCase):
             crossing_coupling_pair, resolve_capabilities)
 
         meci = {'driver': 'main', 'jobtype': 'optimize', 'opt_method': 'meci',
-                'opt_state_i': 0, 'opt_state_j': 1}
+                'opt_state_i': 0, 'opt_state_j': 1, 'opt_use_nac': True}
         self.assertEqual([0, 1], crossing_coupling_pair(meci))
         self.assertIn('nac',
                       resolve_capabilities(['optimize'], meci)['property_names'])
+
+        # The derivative-coupling request is opt-in and off by default: a
+        # MECI without the switch runs on the gradient difference alone.
+        for off in (dict(meci, opt_use_nac=False),
+                    {key: value for key, value in meci.items()
+                     if key != 'opt_use_nac'}):
+            self.assertIsNone(crossing_coupling_pair(off))
+            self.assertNotIn('nac', resolve_capabilities(
+                ['optimize'], off)['property_names'])
 
         # The run has to be the one that searches: a crossing method left in
         # an input whose jobtype is `md` never steps on a plane.

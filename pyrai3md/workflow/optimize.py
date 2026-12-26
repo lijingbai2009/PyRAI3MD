@@ -307,6 +307,7 @@ class Optimize(Workflow):
         # framework default instead would have moved every TS leg eight-fold.
         opt_trust_radius = params.get('opt_trust_radius')
         use_rfo = bool(params.get('opt_use_rfo', False))
+        use_nac = bool(params.get('opt_use_nac', False))
         # The box is a variable when the run says so; the same keyword is what
         # made the planning layer ask for the stress that drives it
         # (planning/resolver.py), so one keyword answers both halves.
@@ -464,6 +465,8 @@ class Optimize(Workflow):
             cell_variables=cell_variables,
             coord_to_bohr=self.coord_to_bohr,
             disp_to_angstrom=self.disp_to_angstrom,
+            **({'use_nac': use_nac}
+               if str(method or '').strip().lower() == 'meci' else {}),
         )
 
         # Where the run's records go. Construction only resolves it; the

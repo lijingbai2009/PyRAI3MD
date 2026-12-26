@@ -117,7 +117,7 @@ input_schema:
         [multipool, opt_method, opt_maxit, opt_energy, opt_grms, opt_gmax,
          opt_drms, opt_dmax, opt_csrms, opt_csmax, opt_cerms, opt_cemax,
          opt_pressure, opt_cell_coupling, opt_trust_radius, opt_use_rfo,
-         opt_state_i, opt_state_j, optimize_cell, opt_path_constraint,
+         opt_use_nac, opt_state_i, opt_state_j, optimize_cell, opt_path_constraint,
          opt_path_radius, opt_path_inner_maxit, opt_path_inner_tol,
          opt_irc_direction, opt_irc_mode, opt_irc_mode_file,
          opt_neb_reactant, opt_neb_product, opt_neb_ts, opt_neb_images,

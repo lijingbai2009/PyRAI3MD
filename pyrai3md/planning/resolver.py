@@ -47,7 +47,8 @@ _REQUIREMENT_KEYWORDS = {
     'control': ('jobtype', 'driver'),
     'dynamics': ('sfhp', 'nactype', 'radiative', 'dosoc', 'dodipole',
                  'ensemble'),
-    'optimize': ('opt_method', 'opt_state_i', 'opt_state_j', 'optimize_cell'),
+    'optimize': ('opt_method', 'opt_state_i', 'opt_state_j', 'optimize_cell',
+                 'opt_use_nac'),
     'hessian': ('hess_driver',),
     'system': ('coupling', 'nac_pair_map', 'soc_pair_map', 'nstate',
                'state_spin'),
@@ -308,12 +309,15 @@ def crossing_coupling_pair(planning_context):
     select one pair of the ladder `ci`/`spin` declare. Whether the plane is
     spanned by the derivative coupling is the optimizer class's own
     declaration (`uses_derivative_coupling`), which is why a spin-forbidden
-    `mecp` pair asks for none.
+    `mecp` pair asks for none, and the user's `optimize.use_nac` switch,
+    which is off by default: a MECI search runs on the gradient difference
+    alone unless the input asks for the NAC explicitly.
 
     Parameters
     ----------
     planning_context : dict
-        Scanned input keywords (driver, opt_method, opt_state_i/j).
+        Scanned input keywords (driver, opt_method, opt_state_i/j,
+        opt_use_nac).
 
     Returns
     -------
@@ -337,6 +341,14 @@ def crossing_coupling_pair(planning_context):
     declaration = OPTIMIZER_DECLARATIONS.get(method, {})
     if not declaration.get('uses_derivative_coupling', False):
         return None
+    raw_use_nac = planning_context.get('opt_use_nac', False)
+    use_nac = (_normalize_flag(raw_use_nac)
+               if isinstance(raw_use_nac, str) else bool(raw_use_nac))
+    if not use_nac:
+        # The derivative-coupling request is opt-in: without it the search
+        # spans its plane on the gradient difference alone (`mecp` does so
+        # always) and no backend is asked for NAC.
+        return None
     raw_i = planning_context.get('opt_state_i')
     raw_j = planning_context.get('opt_state_j')
     if isinstance(raw_i, (list, tuple)) or isinstance(raw_j, (list, tuple)):
@@ -358,13 +370,16 @@ def crossing_coupling_pair(planning_context):
 def _derive_from_requests(capabilities, planning_context):
     """Add the capabilities a workflow section asks for beyond its token.
 
-    A crossing search that spans its plane on the derivative coupling has to
-    carry the 'nac' capability: `&ALASKA` computes a coupling only for a pair
-    the deck names, so a plan without it spelled `energy gradient` and the
-    search ran on a branching plane of one direction (#33). The pair itself is
-    checked against `molecule.coupling` where the task is built
-    (`planning/assembly.py::_task_property_request`): this layer says what is needed,
-    the declaration says which pairs exist.
+    A crossing search that was asked to span its plane on the derivative
+    coupling has to carry the 'nac' capability: `&ALASKA` computes a coupling
+    only for a pair the deck names, so a plan without it spelled
+    `energy gradient` and the search ran on a branching plane of one
+    direction (#33). The ask is opt-in through `optimize.use_nac` (default
+    false); `crossing_coupling_pair` returns None when it is off, so the
+    default MECI plan asks for no NAC. The pair itself is checked against
+    `molecule.coupling` where the task is built
+    (`planning/assembly.py::_task_property_request`): this layer says what
+    is needed, the declaration says which pairs exist.
     """
     if 'nac' in capabilities:
         return list(capabilities)

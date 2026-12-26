@@ -1796,6 +1796,12 @@ def _build_optimize_pairs(config):
     if config.get('opt_use_rfo'):
         pairs.append(('opt_use_rfo', True))
 
+    # The MECI derivative-coupling request is opt-in and off by default:
+    # written only when the input turned it on, so the classic carrier runs
+    # the same two-direction plane the yaml carrier does.
+    if config.get('opt_use_nac'):
+        pairs.append(('opt_use_nac', True))
+
     # The box switch keeps its own name here, as it does everywhere else
     # (OPTIMIZE_PASSTHROUGH_KEYS): a classic input that omitted it would make
     # the text carrier relax a molecule while the YAML carrier relaxed a box,

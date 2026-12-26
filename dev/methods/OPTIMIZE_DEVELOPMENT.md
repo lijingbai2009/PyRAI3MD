@@ -614,9 +614,12 @@ from both surfaces: the average gradient with the branching plane removed, plus
 the gap's own slope. At the crossing the second term vanishes and the first is
 what a stationary point of the crossing condition asks to be zero, so the five
 criteria keep their meaning while the gap is judged separately against
-`opt_energy`. The plane is spanned by the gradient difference and the derivative
+`opt_energy`. The plane is spanned by the gradient difference and, when the
+input opts in with `optimize.use_nac: true` (default false), the derivative
 coupling; a pair of different spin has no coupling to span with, so `mecp` drops
-that direction and reports `Branching Directions 1.0` where `meci` reports 2.0.
+that direction and reports `Branching Directions 1.0` where `meci` with
+`use_nac: true` and a coupling-producing backend reports 2.0. With the default
+off a `meci` search also reports one direction and asks no backend for NAC.
 A single-surface evaluation, or one index named twice, is refused by name.
 
 Both read the pair from the state-resolved arrays the framework already carries
@@ -626,15 +629,18 @@ both request it per step, so no new result channel was opened for them.
 
 Which two surfaces a search follows (`opt_state_i`/`opt_state_j`) is not the same
 statement as which couplings get computed (`molecule.coupling`). Since #447 the
-planner scans `optimize.opt_method` into the capability request
-(`planning/resolver.py::crossing_coupling_pair`), and the task builder selects the
+planner scans `optimize.opt_method` and `optimize.use_nac` into the capability
+request (`planning/resolver.py::crossing_coupling_pair`); `use_nac` is opt-in and
+defaults to false, so a MECI builds no `nac` capability unless the input turns it
+on. With it on, the task builder selects the
 declared pair that matches the chased one
-(`data/core.py::_task_property_request` → `_declared_pair`). A search that spans its
-plane on a coupling the input does not declare is therefore refused by name before
-the first evaluation, instead of running on a plane of one direction; and a backend
-whose manifest offers no coupling (LAMMPS, PySCF) is handed no `nac` token, so the
-search runs on the gradient difference alone - the documented reading, not a silent
-zero.
+(`planning/assembly.py::_task_property_request` → `_declared_pair`). A search that
+spans its plane on a coupling the input does not declare is therefore refused by
+name before the first evaluation; with `use_nac: true` a backend whose manifest
+offers no coupling (LAMMPS, PySCF) is handed no `nac` token, so the search runs on
+the gradient difference alone - the documented reading, not a silent zero. The
+`Optimize` workflow also passes the switch to `MECIOptimizer(use_nac=...)` so even
+a stray `nac` result is ignored when the input asked for no coupling.
 
 **A crossing in a relaxable box** steps the box on the average of the two surfaces' conjugates
 and adds the gap's own lattice derivative. The state-resolved tensor, the degeneracy boundary and

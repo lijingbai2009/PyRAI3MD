@@ -400,8 +400,8 @@ class Maestro:
         dict
             Planning context: jobtype and driver, the dynamics keywords
             (sfhp, nactype, radiative, dosoc, dodipole, ensemble), the
-            optimize keywords (opt_method, opt_state_i/j, optimize_cell),
-            the Hessian route, and the state declaration (nstate,
+            optimize keywords (opt_method, opt_state_i/j, optimize_cell,
+            opt_use_nac), the Hessian route, and the state declaration (nstate,
             state_spin, coupling, nac_pair_map, soc_pair_map).
         """
         # Support both Dynamics submodel and full Config
@@ -431,6 +431,9 @@ class Maestro:
                            if optimize is not None else None,
             'optimize_cell': bool(getattr(optimize, 'optimize_cell', False)
                                   if optimize is not None else False),
+            # Opt-in MECI derivative-coupling switch (default off).
+            'opt_use_nac': bool(getattr(optimize, 'opt_use_nac', False))
+                            if optimize is not None else False,
             # The Hessian producer/mode decide whether a multi-backend
             # queue may run the request (only main / numerical does).
             'hessian_params': (hessian.model_dump()

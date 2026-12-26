@@ -337,7 +337,15 @@ class MECIOptimizer(CrossingOptimizer):
 
     Same-spin pair: the branching plane is spanned by the gradient difference
     and the derivative coupling, and both are used when the backend returns
-    them.
+    them. The coupling direction is opt-in per run through the constructor's
+    `use_nac` switch (`optimize.use_nac`, default off in the input schema):
+    with it off the search keeps only the gradient difference even when the
+    result carries an `nac` array, so the user's choice is honoured at the
+    objective as well as in planning.
     """
 
     uses_derivative_coupling = True
+
+    def __init__(self, *args, use_nac=True, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.uses_derivative_coupling = bool(use_nac)

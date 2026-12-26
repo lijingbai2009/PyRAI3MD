@@ -178,10 +178,12 @@ Some capabilities implicitly require additional electronic information:
   `ElectronicSpec` of the center plan (`data/center.py:139`). The flat single-center
   path (`schema/normalize.py:237`) and the per-center plan both call it, so the
   declaration cannot be derived two ways.
-- Who asks for that capability is the optimizer's declaration, not the method name:
-  `uses_derivative_coupling` (`workflow/optimizer/meci.py:80`) is what makes a
-  main-driver `optimize` carry the `nac` capability at all. Since #447 the ask is
-  made **here** rather than at the jobtype-spelling site: `optimize.opt_method`,
+- Who asks for that capability is the optimizer's declaration plus the user's
+  `optimize.use_nac` switch (default false), not the method name:
+  `uses_derivative_coupling` (`workflow/optimizer/meci.py:80`) marks a search that
+  *can* span its plane on the coupling, and `crossing_coupling_pair` returns the
+  pair only when `opt_use_nac` is true. Since #447 the ask is made **here** rather
+  than at the jobtype-spelling site: `optimize.opt_method`, `opt_use_nac`,
   `opt_state_i`/`opt_state_j` are scanned with every other requirement keyword into
   the planning context (`kernel/maestro.py::_extract_planning_context`, table
   `planning/resolver.py::_REQUIREMENT_KEYWORDS`), and
@@ -190,6 +192,8 @@ Some capabilities implicitly require additional electronic information:
   built the task is invisible to capability distribution, to the multi-backend ban
   and to the declaration check, which is how the first version of this rule came to
   sit in `planning/assembly.py` while the plan still spelled `energy gradient` (#33, #446).
+  With the default off, a MECI plan carries only `energy gradient` and asks no
+  backend for NAC; an explicit `use_nac: true` restores the coupling request.
 - What the pair means is the declaration, not the chase: `opt_state_i`/`opt_state_j`
   say which two surfaces a crossing search follows, and `molecule.coupling` says
   which couplings are computed. `planning/assembly.py::_task_property_request` therefore

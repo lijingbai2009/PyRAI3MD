@@ -285,6 +285,11 @@ DEFAULT = {
     # twenty-five steps of the same coupling on the LAMMPS `water25` box bottom
     # out at 1058.4 bar while still descending 0.096 Hartree of enthalpy a step.
     'opt_trust_radius': None,
+    # MECI branching-plane switch: whether the crossing search asks for the
+    # derivative coupling (NAC) it can span with. Off by default, so a MECI
+    # runs on the gradient difference alone unless the input asks for the
+    # coupling explicitly; only `opt_method: meci` reads it.
+    'opt_use_nac': False,
     # --- The path family (`opt_method` mep / irc / neb, `workflow/path.py`) ---
     # These walks evaluate geometries that are not the state's own - a probe held
     # on a hypersphere, or a whole band of images - so `opt_method` is also what
@@ -2064,6 +2069,13 @@ class Optimize(BaseModel):
     opt_trust_radius: Optional[float] = Field(
         default=DEFAULT['opt_trust_radius'], gt=0)
     opt_use_rfo: bool = False          # use RFO step instead of BFGS Newton step
+    # Whether a `meci` search spans its branching plane on the derivative
+    # coupling as well as the gradient difference. Default False: the search
+    # runs on the gradient difference alone and asks no backend for NAC. Set
+    # True (and declare the chased pair in `molecule.coupling`) to request
+    # NAC from a skill that offers the channel; a skill without one still
+    # falls back to the gradient difference. Only `meci` reads this key.
+    opt_use_nac: bool = DEFAULT['opt_use_nac']
     # Target state to optimize (0-based, 0 = S0). A multi-center search names
     # one index PER CENTER - each center answers on its own ladder - so the
     # field takes a list as well as a scalar; a scalar is read by every center,
