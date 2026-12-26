@@ -2122,10 +2122,22 @@ decides whether `qmmm_el_gradient` is added back to the QM rows. A QM
 provider that reports only the fixed-potential derivative (a polarizable NN)
 sets it `false`. Either branch holds exactly one copy of the term.
 
-v1 does not zero Q-Q non-Coulomb coefficients: QM and MM atoms commonly
-share LAMMPS types, so type-based zeroing would also remove Q-M/M-M terms.
-The shipped water fixture has epsilon=0 on its Q-Q rows; a general Q-Q LJ
-treatment is recorded as future work.
+The `qmmm_energy` model clones each QM atom type into a new LAMMPS type
+(`split_qm_types`) and zeroes only the cloned Q-Q non-Coulomb parameter
+(`zero_qm_new_pairs`), so Q-M/M-M keep their LJ terms. Because the template
+usually states only diagonal `pair_coeff` rows and lets `pair_modify mix`
+derive the cross terms, `materialize_qm_pair_rows` writes every missing row
+involving a cloned QM type explicitly while the cloned diagonal still holds
+its parent parameters — this runs after `_parse_init` and **before** the
+zeroing. Explicit template rows are copied and never overwritten; the mixing
+formulas cover two-parameter LJ styles (arithmetic/geometric, epsilon
+geometric, sigma arithmetic/geometric). A missing row that cannot be derived
+(no mixing rule, other style/rule, extra per-pair parameters, missing
+diagonal) raises `FFModelUnsupported` instead of letting LAMMPS mix from a
+zeroed QM diagonal and silently erase the QM-MM LJ wall. `_validate` checks
+that every pair touching a cloned type is explicit, and its diagonal sub-style
+tag uses `_row_style` rather than the raw parameter column so non-hybrid
+diagonal-only templates are accepted too.
 
 ### 12.4 Native output and the unit contract
 Every LAMMPS profile returns its numbers in the run's native unit, under the

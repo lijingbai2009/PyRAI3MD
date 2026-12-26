@@ -23,7 +23,8 @@ from ..schema.method import resolve_profile
 from ..schema.normalize import normalize
 from ..schema.validate import (PERSISTENT_PROFILES, QMMM_PROFILES,
                                validate)
-from ..service.builder.ff_model import build_ff_model
+from ..service.builder.ff_model import (FFModelUnsupported, build_ff_model,
+                                        render_settings)
 from ..service.builder.qmmm import (in_cell_qq, in_cell_qq_by_centers,
                                     plan_partition,
                                     validate_partition_charges)
@@ -440,6 +441,185 @@ pair_modify mix arithmetic
     qm_row = next(line for line in model['sections']['Atoms']
                   if line.startswith('1 '))
     assert qm_row.split()[2] == '2'
+
+
+MIXED_DATA = """LAMMPS Description
+
+4 atoms
+0 bonds
+0 angles
+0 dihedrals
+0 impropers
+
+3 atom types
+0 bond types
+0 angle types
+0 dihedral types
+0 improper types
+
+0.0 10.0 xlo xhi
+0.0 10.0 ylo yhi
+0.0 10.0 zlo zhi
+
+Masses
+
+1 16.000
+2 1.008
+3 14.000
+
+Atoms # full
+
+1 1 1 0.0 1.0 1.0 1.0
+2 1 2 0.0 2.0 1.0 1.0
+3 1 3 0.0 3.0 1.0 1.0
+4 1 1 0.0 4.0 1.0 1.0
+"""
+
+MIXED_SETTINGS = """pair_coeff 1 1 0.15 3.0
+pair_coeff 2 2 0.20 3.2
+pair_coeff 3 3 0.30 3.4
+"""
+
+
+def _mixed_qmmm(tmp_path, monkeypatch, mix_rule='arithmetic',
+                qm_atoms=(2,), settings=None,
+                pair_style='lj/cut/coul/cut 9.0'):
+    (tmp_path / 'probe.data').write_text(MIXED_DATA)
+    init = 'units real\natom_style full\nboundary f f f\n'
+    init += f'pair_style {pair_style}\n'
+    if mix_rule is not None:
+        init += f'pair_modify mix {mix_rule}\n'
+    (tmp_path / 'probe.in.init').write_text(init)
+    (tmp_path / 'probe.in.settings').write_text(
+        MIXED_SETTINGS if settings is None else settings)
+    monkeypatch.chdir(tmp_path)
+    raw = {
+        'lammps_project': 'probe', 'profile': 'qmmm_energy', 'method': 'ff',
+        'atoms': ['O', 'H', 'N', 'O'],
+        'coordinates': [[1.0, 1.0, 1.0], [2.0, 1.0, 1.0],
+                        [3.0, 1.0, 1.0], [4.0, 1.0, 1.0]],
+        'charges': 0, 'multiplicity': 1, 'natom': 4,
+        'qm_atoms': list(qm_atoms), 'q_qm': [0.0] * len(qm_atoms),
+        'lammps_units': 'real', 'lammps_path': '',
+        'execution_mode': 'local', 'pbc': [0, 0, 0],
+    }
+    config = validate(normalize(build_config(raw)))
+    return build_ff_model(config, 'qmmm_energy')
+
+
+def _pair_table(model):
+    """{(sorted ids, style or None): (epsilon, sigma)} from a model."""
+    table = {}
+    for row in model['coeffs']['pair']:
+        ids = tuple(sorted((int(row[0]), int(row[1]))))
+        try:
+            float(row[2])
+            style, offset = None, 2
+        except (TypeError, ValueError):
+            style, offset = row[2], 3
+        table[(ids, style)] = (float(row[offset]), float(row[offset + 1]))
+    return table
+
+
+@pytest.mark.parametrize('rule, expected_sigma', [
+    ('arithmetic', lambda left, right: 0.5 * (left + right)),
+    ('geometric', lambda left, right: (left * right) ** 0.5),
+])
+def test_qmmm_split_materializes_missing_mixed_pairs(
+        tmp_path, monkeypatch, rule, expected_sigma):
+    """The Q-M LJ row LAMMPS used to mix from a zeroed Q diagonal is explicit.
+
+    The template lists diagonal rows only and relies on pair_modify mix.
+    After the QM type is cloned its diagonal epsilon is zeroed for Q-Q;
+    the missing Q-M row must therefore be written out with the parent's
+    mixed parameters rather than left for LAMMPS to derive as zero.
+    """
+    model = _mixed_qmmm(tmp_path, monkeypatch, mix_rule=rule)
+    maps = {int(old): int(new)
+            for old, new in model['type_map']['atom'].items()}
+    qm = maps[4]  # cloned from old QM type 3
+    mm_types = [maps[1], maps[2]]
+    table = _pair_table(model)
+    parent_sigma = {mm_types[0]: 3.0, mm_types[1]: 3.2}
+    parent_eps = {mm_types[0]: 0.15, mm_types[1]: 0.20}
+    for mm in mm_types:
+        key = (tuple(sorted((qm, mm))), None)
+        assert key in table, f'QM-MM pair {qm}-{mm} still has no row'
+        eps, sigma = table[key]
+        assert eps == pytest.approx((0.30 * parent_eps[mm]) ** 0.5)
+        assert eps > 0.0
+        assert sigma == pytest.approx(
+            expected_sigma(3.4, parent_sigma[mm]))
+    # Q-Q is the only pair whose non-Coulomb term is removed.
+    eps, _sigma = table[((qm, qm), None)]
+    assert eps == pytest.approx(0.0)
+    assert table[((maps[1], maps[1]), None)] == pytest.approx((0.15, 3.0))
+    assert table[((maps[2], maps[2]), None)] == pytest.approx((0.20, 3.2))
+    # Rendering carries every QM-MM combination explicitly.
+    rendered = render_settings(model)
+    seen = {tuple(sorted(int(t) for t in line.split()[1:3]))
+            for line in rendered.splitlines()
+            if line.startswith('pair_coeff')}
+    for mm in mm_types:
+        assert tuple(sorted((qm, mm))) in seen
+
+
+def test_qmmm_split_materializes_cross_rows_between_cloned_qm_types(
+        tmp_path, monkeypatch):
+    model = _mixed_qmmm(tmp_path, monkeypatch, qm_atoms=(1, 2))
+    maps = {int(old): int(new)
+            for old, new in model['type_map']['atom'].items()}
+    qm_types = sorted(maps[old]
+                      for old in model['qmmm']['new_types'])
+    mm = maps[1]
+    table = _pair_table(model)
+    for qm in qm_types:
+        key = (tuple(sorted((qm, mm))), None)
+        assert key in table
+        eps, _sigma = table[key]
+        assert eps > 0.0
+    # Both diagonals and the cross row between the two cloned QM types
+    # exist explicitly and have their non-Coulomb term zeroed.
+    for left, right in ((qm_types[0], qm_types[0]),
+                        (qm_types[1], qm_types[1]),
+                        (qm_types[0], qm_types[1])):
+        key = (tuple(sorted((left, right))), None)
+        assert key in table
+        assert table[key][0] == pytest.approx(0.0)
+    assert table[((mm, mm), None)] == pytest.approx((0.15, 3.0))
+
+
+def test_qmmm_missing_pair_without_a_mix_rule_is_refused(
+        tmp_path, monkeypatch):
+    with pytest.raises(FFModelUnsupported, match='pair_modify mix'):
+        _mixed_qmmm(tmp_path, monkeypatch, mix_rule=None)
+
+
+def test_qmmm_unsupported_mix_rule_is_refused(tmp_path, monkeypatch):
+    with pytest.raises(FFModelUnsupported, match='sixthpower'):
+        _mixed_qmmm(tmp_path, monkeypatch, mix_rule='sixthpower')
+
+
+def test_qmmm_extra_per_pair_parameters_are_refused(tmp_path, monkeypatch):
+    settings = MIXED_SETTINGS.replace(
+        'pair_coeff 1 1 0.15 3.0', 'pair_coeff 1 1 0.15 3.0 8.0')
+    with pytest.raises(FFModelUnsupported, match='two-parameter'):
+        _mixed_qmmm(tmp_path, monkeypatch, settings=settings)
+
+
+def test_qmmm_non_lj_pair_style_is_refused(tmp_path, monkeypatch):
+    settings = ('pair_coeff 1 1 100.0 0.30 50.0\n'
+                'pair_coeff 2 2 120.0 0.32 60.0\n'
+                'pair_coeff 3 3 140.0 0.34 70.0\n')
+    with pytest.raises(FFModelUnsupported, match='two-parameter LJ'):
+        _mixed_qmmm(tmp_path, monkeypatch, settings=settings,
+                    pair_style='buck/coul/long 9.0')
+
+
+def test_qmmm_missing_partner_diagonal_is_refused(tmp_path, monkeypatch):
+    settings = 'pair_coeff 1 1 0.15 3.0\npair_coeff 3 3 0.30 3.4\n'
+    with pytest.raises(FFModelUnsupported, match='no diagonal'):
+        _mixed_qmmm(tmp_path, monkeypatch, settings=settings)
 
 
 def test_field_model_zeroes_every_non_coulomb_row(

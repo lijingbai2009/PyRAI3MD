@@ -60,6 +60,7 @@ why the init lines live in the model instead of being copied.
 
 import hashlib
 import json
+import math
 import os
 import tempfile
 
@@ -174,6 +175,11 @@ def build_ff_model(config, profile: str) -> dict:
         # declaration, so this surgery has to follow _parse_init.
         zero_non_coulomb_in_model(model)
     elif profile_lower == 'qmmm_energy':
+        # Materialize the Q-M rows the template left to mixing while the
+        # cloned QM diagonal still carries its parent parameters; the Q-Q
+        # rows this also creates are zeroed by the next call.
+        materialize_qm_pair_rows(
+            model, model['qmmm'].get('new_types') or [])
         zero_qm_new_pairs(model,
                           model['qmmm'].get('new_types') or [])
     if is_subsystem(model):
@@ -1733,19 +1739,25 @@ def _validate(model: dict, config) -> None:
 
     pairs = {tuple(int(token) for token in row[:2]) for row in coeffs['pair']}
     # The diagonal rows a mixing rule can combine, tagged with the sub-style
-    # each names. A type that carries two different sub-styles has no single
-    # cross term to derive, so it is dropped here and its pairs stay required.
+    # each names (None for a single-style row). A type that carries two
+    # different sub-styles has no single cross term to derive, so it is
+    # dropped here and its pairs stay required.
     mix = _pair_mix_rule(model)
     diagonal = {}
+    ambiguous = set()
     for row in coeffs['pair']:
         tokens = [int(token) for token in row[:2]]
         if tokens[0] != tokens[1] or len(row) < 3:
             continue
+        style = _row_style(True, row)
         for index in tokens:
-            if diagonal.get(index, row[2]) != row[2]:
+            if index in ambiguous:
+                continue
+            if index in diagonal and diagonal[index] != style:
                 diagonal.pop(index, None)
+                ambiguous.add(index)
             else:
-                diagonal[index] = row[2]
+                diagonal[index] = style
 
     for i in used['atom']:
         for j in used['atom']:
@@ -1758,6 +1770,25 @@ def _validate(model: dict, config) -> None:
             if not derivable:
                 raise FFModelUnsupported(
                     f'atom types {i}/{j} have no pair_coeff entry')
+
+    # Every pair touching a cloned QM type must be explicit: mixing from a
+    # cloned diagonal after its non-Coulomb term is zeroed would silently
+    # turn the Q-M LJ term into zero.
+    new_types = {int(value) for value in
+                 (model.get('qmmm', {}) or {}).get('new_types') or []}
+    cloned = {maps['atom'][t] for t in new_types if t in maps['atom']}
+    if cloned:
+        for i in used['atom']:
+            for j in used['atom']:
+                mapped = (maps['atom'][i], maps['atom'][j])
+                if mapped[0] not in cloned and mapped[1] not in cloned:
+                    continue
+                key = tuple(sorted(mapped))
+                if key not in pairs:
+                    raise FFModelUnsupported(
+                        f'cloned QM pair {mapped[0]}/{mapped[1]} (atom types '
+                        f'{i}/{j}) has no explicit pair_coeff; mixing from a '
+                        f'zeroed QM diagonal would erase its LJ term')
 
     for kind, section in (('bond', 'bond'), ('angle', 'angle')):
         if used[section] and not coeffs[kind]:
@@ -1800,6 +1831,16 @@ _LJ_PAIR_STYLES = (
     'lj/charmm/coul/cut', 'lj/charmm/coul/charmm',
     'lj/charmm/coul/long', 'lj/expand/coul/long',
     'lj/smooth/linear', 'lj/smooth/coul/long',
+)
+
+# Two-parameter (epsilon, sigma) LJ styles whose mixed row can be derived
+# from the two diagonal rows under pair_modify mix arithmetic|geometric.
+# lj/expand carries an extra parameter and other pair styles do not mix
+# this way, so a missing row for them is refused instead of guessed.
+_MIXABLE_LJ_STYLES = (
+    'lj/cut', 'lj/cut/coul/cut', 'lj/cut/coul/long',
+    'lj/charmm/coul/cut', 'lj/charmm/coul/charmm',
+    'lj/charmm/coul/long', 'lj/smooth/linear', 'lj/smooth/coul/long',
 )
 
 # Buck styles carry A, B and C; all three are non-Coulomb.
@@ -1902,9 +1943,11 @@ def split_qm_types(model: dict, qm_ids) -> dict:
 
     The data sections are updated in place: the QM Atoms rows get the new
     type, one Masses row is appended per new type, and the pair-coefficient
-    rows for the new types are copied. The function refuses rather than
-    invents a missing original row, because a guessed Q-M LJ parameter
-    would silently change the MM force field.
+    rows the template states explicitly are copied. A pair combination the
+    template left to `pair_modify mix` has no row to copy; it is
+    materialized from the diagonal rows by :func:`materialize_qm_pair_rows`
+    before the cloned diagonal is zeroed, so the Q-M LJ term keeps the
+    parent's mixed parameters instead of mixing against a zeroed epsilon.
 
     Returns
     -------
@@ -2019,6 +2062,196 @@ def split_qm_types(model: dict, qm_ids) -> dict:
     model.setdefault('audit', {})['qmmm_type_split'] = {
         str(old): new for old, new in sorted(mapping.items())}
     return mapping
+
+
+def _mix_pair_rows(model: dict, rule: str, left_row: list, right_row: list,
+                   first: int, second: int, style_token):
+    """Derive one missing cross row from two diagonal LJ rows.
+
+    Implements the LAMMPS `pair_modify mix` rules for the two-parameter LJ
+    styles: epsilon is geometric in both rules, sigma is arithmetic or
+    geometric. Anything outside that shape (extra per-pair parameters,
+    another pair style, another mixing rule) is refused rather than
+    guessed; an explicit row in the template always wins and never reaches
+    this function.
+    """
+    style = _pair_style_of_row(model, left_row)
+    partner_style = _pair_style_of_row(model, right_row)
+    if style != partner_style:
+        raise FFModelUnsupported(
+            f'cannot derive mixed QM pair {first}/{second}: the diagonal '
+            f'rows name different pair styles ({style!r} vs '
+            f'{partner_style!r}); add an explicit pair_coeff row')
+    if style not in _MIXABLE_LJ_STYLES:
+        raise FFModelUnsupported(
+            f'cannot derive mixed QM pair {first}/{second}: pair style '
+            f'{style!r} is not a two-parameter LJ style this model can mix; '
+            f'add an explicit pair_coeff row')
+    offset = 3 if style_token is not None else 2
+    for label, row in (('QM', left_row), ('partner', right_row)):
+        if len(row) != offset + 2:
+            raise FFModelUnsupported(
+                f'cannot derive mixed QM pair {first}/{second}: the {label} '
+                f'diagonal row {row!r} is not the two-parameter eps sigma '
+                f'form; add an explicit pair_coeff row')
+    try:
+        eps_left, sigma_left = (float(left_row[offset]),
+                                float(left_row[offset + 1]))
+        eps_right, sigma_right = (float(right_row[offset]),
+                                  float(right_row[offset + 1]))
+    except (TypeError, ValueError) as error:
+        raise FFModelUnsupported(
+            f'cannot derive mixed QM pair {first}/{second}: non-numeric LJ '
+            f'parameters in {left_row!r} / {right_row!r}') from error
+    if rule == 'arithmetic':
+        sigma = 0.5 * (sigma_left + sigma_right)
+    elif rule == 'geometric':
+        sigma = math.sqrt(sigma_left * sigma_right)
+    else:
+        raise FFModelUnsupported(
+            f'cannot derive mixed QM pair {first}/{second}: pair_modify mix '
+            f'{rule!r} is not supported; add an explicit pair_coeff row')
+    if (eps_left < 0.0 or eps_right < 0.0
+            or sigma_left <= 0.0 or sigma_right <= 0.0):
+        raise FFModelUnsupported(
+            f'cannot derive mixed QM pair {first}/{second}: diagonal LJ '
+            f'parameters must be non-negative epsilon and positive sigma, '
+            f'got {left_row!r} / {right_row!r}')
+    epsilon = math.sqrt(eps_left * eps_right)
+    row = [str(first), str(second)]
+    if style_token is not None:
+        row.append(style_token)
+    row.extend([format(epsilon, '.15g'), format(sigma, '.15g')])
+    return row
+
+
+def materialize_qm_pair_rows(model: dict, new_types) -> None:
+    """Write explicit pair rows for every cloned QM type and used partner.
+
+    The template usually lists only diagonal `pair_coeff` rows and relies
+    on `pair_modify mix` for cross terms. After :func:`split_qm_types` the
+    cloned QM type has its own diagonal (copied from the parent, still
+    carrying the parent's parameters at this point); any row the template
+    did not state explicitly is derived here, before
+    :func:`zero_qm_new_pairs` zeroes the cloned diagonal. That keeps the
+    Q-M LJ term at exactly the parameters the original parent/mixing
+    produced, while a Q-Q row created here is zeroed by the next call.
+
+    Explicit rows always win: a key already present (including rows
+    `split_qm_types` copied from an explicit parent cross row) is never
+    overwritten. A pair that cannot be derived (no mixing rule, unknown
+    style, extra parameters, missing diagonal) raises
+    :class:`FFModelUnsupported` rather than leaving a zero-LJ hole.
+
+    Parameters
+    ----------
+    model : dict
+        Model after `_parse_init` and the QM type split, modified in place.
+    new_types : sequence of int
+        The cloned QM type ids.
+
+    Raises
+    ------
+    FFModelUnsupported
+        When a missing QM pair row cannot be derived from the template.
+    """
+    from .qmmm import _charge_index
+
+    wanted = {int(value) for value in (new_types or [])}
+    if not wanted:
+        return
+    pair_rows = (model.get('coeffs', {}) or {}).get('pair', [])
+    used = set()
+    for raw in (model.get('sections', {}) or {}).get('Atoms') or []:
+        tokens = raw.split('#')[0].split()
+        if not tokens or not tokens[0].isdigit():
+            continue
+        column = _charge_index(model, tokens) - 1
+        if 0 <= column < len(tokens):
+            try:
+                used.add(int(tokens[column]))
+            except ValueError:
+                continue
+    if not used:
+        raise FFModelUnsupported(
+            'cannot materialize QM pair rows: no used atom type found')
+
+    existing = set()
+    diagonal = {}
+    for row in pair_rows:
+        if len(row) < 2:
+            continue
+        try:
+            first, second = int(row[0]), int(row[1])
+        except (TypeError, ValueError):
+            continue
+        style_token = _row_style(True, row)
+        pair = (min(first, second), max(first, second))
+        existing.add(pair + (style_token,))
+        if first == second and len(row) >= 3:
+            diagonal[(first, style_token)] = row
+    pair_ids = {(first, second) for first, second, _style in existing}
+
+    styles_of = {}
+    for atom_type, style_token in diagonal:
+        styles_of.setdefault(atom_type, []).append(style_token)
+
+    parent_of = {}
+    for old, new in ((model.get('audit', {}) or {})
+                     .get('qmmm_type_split') or {}).items():
+        try:
+            parent_of[int(new)] = int(old)
+        except (TypeError, ValueError):
+            continue
+
+    rule = _pair_mix_rule(model)
+    additions = []
+    audit_rows = []
+    for new in sorted(wanted):
+        for partner in sorted(used):
+            a, b = (new, partner) if new <= partner else (partner, new)
+            for style_token in styles_of.get(new, ()):
+                key = (a, b, style_token)
+                if key in existing:
+                    continue
+                partner_row = diagonal.get((partner, style_token))
+                if partner_row is None:
+                    if style_token is not None:
+                        # A hybrid sub-style the partner does not carry
+                        # contributes no cross term for this pair.
+                        continue
+                    raise FFModelUnsupported(
+                        f'cannot materialize QM pair {new}/{partner}: type '
+                        f'{partner} has no diagonal pair_coeff to mix with '
+                        f'QM type {new}; add an explicit pair_coeff row')
+                if rule is None:
+                    raise FFModelUnsupported(
+                        f'QM pair {new}/{partner} has no explicit '
+                        f'pair_coeff and the init template declares no '
+                        f'pair_modify mix rule; add the row or a mixing rule')
+                mixed = _mix_pair_rows(
+                    model, rule, diagonal[(new, style_token)], partner_row,
+                    a, b, style_token)
+                additions.append(mixed)
+                existing.add(key)
+                pair_ids.add((a, b))
+                audit_rows.append({
+                    'types': [a, b],
+                    'parents': [parent_of.get(new, new),
+                                parent_of.get(partner, partner)],
+                    'style': _pair_style_of_row(model, mixed),
+                    'rule': rule,
+                    'row': list(mixed),
+                })
+            if (a, b) not in pair_ids:
+                raise FFModelUnsupported(
+                    f'cannot materialize a pair_coeff for QM type {new} '
+                    f'with type {partner}: no shared diagonal sub-style '
+                    f'to mix from (QM styles {styles_of.get(new, [])})')
+    if additions:
+        pair_rows.extend(additions)
+        model.setdefault('audit', {}).setdefault(
+            'qmmm_mixed_pairs', []).extend(audit_rows)
 
 
 def zero_qm_new_pairs(model: dict, new_types) -> None:

@@ -19,6 +19,7 @@ Shenzhen Polytechnic University
 """
 
 import json
+import math
 import os
 import types
 
@@ -490,6 +491,79 @@ class TestStyleDeclarations:
             _model()
 
 
+class TestQmmmMixedPairs:
+    """A cloned QM type keeps the mixed Q-M LJ term the template derived.
+
+    The template lists diagonal rows only and lets `pair_modify mix`
+    supply cross terms. After the QM type is cloned its diagonal is
+    zeroed for Q-Q, so a missing Q-M row cannot be left to LAMMPS
+    mixing - it would derive epsilon=0 and erase the LJ wall. The row is
+    materialized explicitly before the zeroing; an explicit row wins.
+    """
+
+    @staticmethod
+    def _rows(model):
+        table = {}
+        for row in model['coeffs']['pair']:
+            ids = tuple(sorted((int(row[0]), int(row[1]))))
+            try:
+                float(row[2])
+                style, offset = None, 2
+            except (TypeError, ValueError):
+                style, offset = row[2], 3
+            table.setdefault((ids, style), []).append(
+                (float(row[offset]), float(row[offset + 1])))
+        return table
+
+    @staticmethod
+    def _final_types(model):
+        mapping = {int(old): int(new)
+                   for old, new in model['type_map']['atom'].items()}
+        split = {int(old): int(new) for old, new in
+                 model['audit']['qmmm_type_split'].items()}
+        return mapping, split
+
+    def test_missing_qmmm_row_is_materialized_with_the_substyle(
+            self, launch_dir):
+        settings = SETTINGS.replace(CROSS_PAIR, '').replace(
+            'pair_coeff  31  31  lj/charmm/coul/long 0.00 0.4000',
+            'pair_coeff  31  31  lj/charmm/coul/long 0.05 0.4000')
+        (launch_dir / 'h2o.in.settings').write_text(settings)
+        model = _model('qmmm_energy', qm_atoms=[0, 1, 2])
+        mapping, split = self._final_types(model)
+        # Old 31 (H) is cloned to split[31]; the remaining MM water still
+        # uses old 76 (O), so this is a Q(M)-MM pair with no template row.
+        qm_h = mapping[split[31]]
+        mm_o = mapping[76]
+        key = (tuple(sorted((qm_h, mm_o))), 'lj/charmm/coul/long')
+        rows = self._rows(model)
+        assert key in rows and len(rows[key]) == 1
+        eps, sigma = rows[key][0]
+        assert eps == pytest.approx(math.sqrt(0.05 * 0.102))
+        assert eps > 0.0
+        assert sigma == pytest.approx(0.5 * (0.4000 + 3.188))
+        # Q-Q rows stay explicitly present with their non-Coulomb term zero.
+        for left, right in ((qm_h, qm_h),
+                            (qm_h, mapping[split[76]])):
+            q_key = (tuple(sorted((left, right))),
+                     'lj/charmm/coul/long')
+            assert q_key in rows
+            assert rows[q_key][0][0] == pytest.approx(0.0)
+
+    def test_explicit_cross_row_is_not_overwritten(self, launch_dir):
+        model = _model('qmmm_energy', qm_atoms=[0, 1, 2])
+        mapping, split = self._final_types(model)
+        qm_h = mapping[split[31]]
+        mm_o = mapping[76]
+        key = (tuple(sorted((qm_h, mm_o))), 'lj/charmm/coul/long')
+        rows = self._rows(model)
+        assert key in rows and len(rows[key]) == 1
+        # The explicit template row 31-76 (0.00, 1.7753) is copied to the
+        # clone and left alone; the materializer must not replace it with
+        # the mixed 1.794 sigma.
+        assert rows[key][0] == pytest.approx((0.00, 1.7753))
+
+
 class TestRefusal:
     """Anything unprovable falls back to the verbatim templates."""
 
@@ -546,6 +620,58 @@ class TestRefusal:
                       INIT.replace('pair_modify mix arithmetic\n', ''))
         with pytest.raises(FFModelUnsupported, match='no pair_coeff entry'):
             _model()
+
+    def test_non_hybrid_diagonal_only_mix_is_derivable(self, tmp_path,
+                                                      monkeypatch):
+        """A single-style row's column 2 is epsilon, not a sub-style.
+
+        The coverage check used row[2] as the sub-style tag, which happens
+        to be right only for hybrid rows. Two non-hybrid types with
+        different epsilons were therefore refused despite pair_modify mix
+        deriving their cross term.
+        """
+        (tmp_path / 'simple.data').write_text("""LAMMPS Description
+
+2 atoms
+0 bonds
+0 angles
+0 dihedrals
+0 impropers
+
+2 atom types
+0 bond types
+0 angle types
+0 dihedral types
+0 improper types
+
+0.0 10.0 xlo xhi
+0.0 10.0 ylo yhi
+0.0 10.0 zlo zhi
+
+Masses
+
+1 16.0
+2 1.0
+
+Atoms # full
+
+1 1 1 0.0 1.0 1.0 1.0
+2 1 2 0.0 2.0 1.0 1.0
+""")
+        (tmp_path / 'simple.in.init').write_text(
+            'units real\natom_style full\nboundary f f f\n'
+            'pair_style lj/cut/coul/cut 9.0\npair_modify mix arithmetic\n')
+        (tmp_path / 'simple.in.settings').write_text(
+            'pair_coeff 1 1 0.15 3.0\npair_coeff 2 2 0.20 3.2\n')
+        monkeypatch.chdir(tmp_path)
+        config = types.SimpleNamespace(
+            lammps_project='simple', shake_fix_id='', lammps_shake=0,
+            shake_keywords='', stress=False, ewald_accuracy='1e-4',
+            natom=2, coordinates=[[1.0, 1.0, 1.0], [2.0, 1.0, 1.0]],
+            pbc=[0, 0, 0], velocities=None)
+        model = build_ff_model(config, 'ff_gradient')
+        assert sorted(row[:2] for row in model['coeffs']['pair']) == [
+            ['1', '1'], ['2', '2']]
 
     def test_data_without_declared_type_counts(self, launch_dir):
         self._rewrite(launch_dir, 'h2o.data',
