@@ -171,6 +171,21 @@ OPTIMIZE_TYPES = {
     'opt_trust_radius': 'f',
     'opt_use_rfo': 'b',
     'opt_use_nac': 'b',
+    'opt_cross_search': 's',
+    'opt_cross_trust': 's',
+    'opt_cross_recovery': 'b',
+    'opt_cross_switch': 'b',
+    'opt_cross_window': 'i',
+    'opt_cross_restarts': 'i',
+    'opt_cross_handoffs': 'i',
+    'opt_cross_near': 'f',
+    'opt_cross_warmup': 'i',
+    'opt_baeka_alpha': 'f',
+    'opt_baeka_sigma': 'f',
+    'opt_baeka_delta': 'f',
+    'opt_baeka_jumps': 's',
+    'opt_ubp_reseeds': 'i',
+    'opt_sqp_rank_tol': 'f',
     # Scalar or one index per center; the list spelling is read by the
     # explicit branch in `_convert_types` below, because 'il' would turn a
     # single-token value into a one-entry list and the scalar path of a

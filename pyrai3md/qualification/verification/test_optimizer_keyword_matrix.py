@@ -63,6 +63,21 @@ VALUES = {
     'opt_use_rfo': (True, 'use_rfo'),
     'opt_use_nac': (True, None),
     'opt_trust_radius': (0.125, 'trust_radius'),
+    'opt_cross_search': ('baeka', 'cross_search'),
+    'opt_cross_trust': ('legacy', 'cross_trust'),
+    'opt_cross_recovery': (False, 'cross_recovery'),
+    'opt_cross_switch': (False, 'cross_switch'),
+    'opt_cross_window': (10, 'cross_window'),
+    'opt_cross_restarts': (1, 'cross_restarts'),
+    'opt_cross_handoffs': (1, 'cross_handoffs'),
+    'opt_cross_near': (12.0, 'cross_near'),
+    'opt_cross_warmup': (2, 'cross_warmup'),
+    'opt_baeka_alpha': (0.03, 'baeka_alpha'),
+    'opt_baeka_sigma': (2.0, 'baeka_sigma'),
+    'opt_baeka_delta': (0.03, 'baeka_delta'),
+    'opt_baeka_jumps': ('5,7', 'baeka_jumps'),
+    'opt_ubp_reseeds': (1, 'ubp_reseeds'),
+    'opt_sqp_rank_tol': (1.0e-8, 'sqp_rank_tol'),
 }
 
 # The two keys this file cannot walk through the search object:

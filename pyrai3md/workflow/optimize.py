@@ -27,6 +27,7 @@ Shenzhen Polytechnic University
 ======================================================================
 """
 
+import json
 import os
 
 import numpy as np
@@ -39,6 +40,7 @@ from ..schema.config import PATH_METHODS
 from .base import Workflow
 from .multiscale.composite import _select_state_energy
 from .optimizer import get_optimizer
+from .optimizer.crossing import CrossingAction, CrossingStageFailure
 from .records import lattice_comment
 from ..utilities.units import (
     ANGSTROM_TO_BOHR, BOHR_TO_ANGSTROM,
@@ -309,6 +311,25 @@ class Optimize(Workflow):
         opt_trust_radius = params.get('opt_trust_radius')
         use_rfo = bool(params.get('opt_use_rfo', False))
         use_nac = bool(params.get('opt_use_nac', False))
+        crossing_options = {
+            'cross_search': str(params.get('opt_cross_search', 'projected')),
+            'cross_trust': str(params.get('opt_cross_trust', 'residual')),
+            'cross_recovery': bool(params.get('opt_cross_recovery', True)),
+            'cross_switch': bool(params.get('opt_cross_switch', True)),
+            'cross_window': int(params.get('opt_cross_window', 8)),
+            'cross_restarts': int(params.get('opt_cross_restarts', 2)),
+            'cross_handoffs': int(params.get('opt_cross_handoffs', 2)),
+            'cross_near': float(params.get('opt_cross_near', 10.0)),
+            'cross_warmup': int(params.get('opt_cross_warmup', 3)),
+            'baeka_alpha': float(params.get('opt_baeka_alpha', 0.02)),
+            'baeka_sigma': float(params.get('opt_baeka_sigma', 1.0)),
+            'baeka_delta': float(params.get('opt_baeka_delta', 0.025)),
+            'baeka_jumps': str(params.get(
+                'opt_baeka_jumps',
+                '10,10,25,25,100,100,1000,1000,3000')),
+            'ubp_reseeds': int(params.get('opt_ubp_reseeds', 2)),
+            'sqp_rank_tol': float(params.get('opt_sqp_rank_tol', 1.0e-10)),
+        }
         # The box is a variable when the run says so; the same keyword is what
         # made the planning layer ask for the stress that drives it
         # (planning/resolver.py), so one keyword answers both halves.
@@ -469,6 +490,9 @@ class Optimize(Workflow):
             disp_to_angstrom=self.disp_to_angstrom,
             **({'use_nac': use_nac}
                if str(method or '').strip().lower() == 'meci' else {}),
+            **(crossing_options
+               if str(method or '').strip().lower() in ('meci', 'mecp')
+               else {}),
         )
 
         # Where the run's records go. Construction only resolves it; the
@@ -538,6 +562,9 @@ class Optimize(Workflow):
         steps = 0
         report = {}
         stop_message = 'Maximum optimization steps reached'
+        crossing_control = bool(getattr(self.optimizer,
+                                        'uses_evaluation_control', False))
+        evaluation_id = 0
         for step in range(total_steps):
             # 1. Compute energy + gradient via the calculator
             result = self.calculator.run(target_states=self.target_states)
@@ -575,7 +602,11 @@ class Optimize(Workflow):
             # gradient belong to, before the optimizer moves the atoms. What the
             # convergence criteria judge is the tangential part of this pair; the
             # part a condition absorbs is reported as its multiplier.
-            self.optimizer.note_evaluation(state)
+            if crossing_control:
+                evaluation_id += 1
+                self.optimizer.observe_evaluation(state, evaluation_id)
+            else:
+                self.optimizer.note_evaluation(state)
 
             # Write the run-log step block (energy/gradient at the
             # evaluated geometry, before the optimizer updates it).
@@ -583,8 +614,62 @@ class Optimize(Workflow):
             if logger is not None:
                 logger.log_step(step + 1, state.pmd.model_dump())
 
-            # 2. Compute next geometry via the optimizer
-            state = self.optimizer.run(state)
+            if crossing_control:
+                converged, report = self.optimizer.convergence(state)
+                steps = step + 1
+                details = self.optimizer.method_details(report)
+                run_logger = getattr(state, 'logger', None)
+                if run_logger is not None:
+                    run_logger.log_optimize_step(
+                        steps, report, converged,
+                        thresholds=self._threshold_report(), details=details)
+                self._write_step_output(state, report, steps,
+                                        evaluated=evaluated)
+                state.runtime.advance_step()
+                if converged:
+                    self._write_crossing_trace(
+                        CrossingAction('finish', event='converged'))
+                    break
+                action = self.optimizer.next_action()
+                self._write_crossing_trace(action)
+                if action.kind == 'stall':
+                    stop_message = (
+                        'Optimization stopped after crossing search stalled: %s'
+                        % (action.reason or action.event))
+                    break
+                if action.kind == 'restore':
+                    self.optimizer.restore_evaluation(state,
+                                                      action.target_eval_id)
+                    if action.stage is not None:
+                        self.optimizer.switch_stage(action.stage,
+                                                    action.event)
+                    self.calculator.sync()
+                    continue
+                if action.kind == 'switch':
+                    self.optimizer.switch_stage(action.stage, action.event)
+                try:
+                    state = self.optimizer.compute_next_geometry(state)
+                except CrossingStageFailure as error:
+                    self.optimizer.mark_stage_failure('solver_failed')
+                    retry = self.optimizer.next_action()
+                    self._write_crossing_trace(retry)
+                    if retry.kind == 'switch':
+                        self.optimizer.switch_stage(retry.stage, retry.event)
+                        try:
+                            state = self.optimizer.compute_next_geometry(state)
+                        except CrossingStageFailure as second:
+                            stop_message = (
+                                'Optimization stopped after crossing stage '
+                                'failure: %s' % second)
+                            break
+                    else:
+                        stop_message = (
+                            'Optimization stopped after crossing stage '
+                            'failure: %s' % (retry.reason or error))
+                        break
+            else:
+                # 2. Compute next geometry via the optimizer
+                state = self.optimizer.run(state)
 
             # 2a. Wrap the trial geometry into the cell it belongs to and accrue
             # the crossing counts, before anything reads the structure. The
@@ -608,6 +693,9 @@ class Optimize(Workflow):
 
             # 3. Sync updated coordinates to task configs
             self.calculator.sync()
+
+            if crossing_control:
+                continue
 
             # 4. Check convergence
             converged, report = self.optimizer.convergence(state)
@@ -658,21 +746,41 @@ class Optimize(Workflow):
             if gradient is not None and self.gradient_factor != 1.0:
                 gradient = np.asarray(gradient) * self.gradient_factor
                 result['gradient'] = gradient
-            self.optimizer.record_final_evaluation(state)
-            self.optimizer.note_evaluation(state)
-            # The tail is one evaluation and one printed frame, so it carries
-            # its own row: the frame count and the table row count stay equal,
-            # and the numbers on the line are the ones measured on the
-            # structure the run delivers rather than the previous pair's.
-            converged, report = self.optimizer.convergence(state)
-            self._write_step_output(state, report, steps + 1)
-            run_logger = getattr(state, 'logger', None)
-            if run_logger is not None:
-                run_logger.log_step(steps + 1, state.pmd.model_dump())
-                run_logger.log_optimize_step(
-                    steps + 1, report, converged,
-                    thresholds=self._threshold_report(),
-                    details=self.optimizer.method_details(report))
+            if crossing_control:
+                evaluation_id += 1
+                self.optimizer.observe_evaluation(state, evaluation_id,
+                                                  final=True)
+                converged, report = self.optimizer.convergence(state)
+                steps += 1
+                self._write_step_output(state, report, steps)
+                self._write_crossing_trace(
+                    CrossingAction('finish', event='final'))
+                run_logger = getattr(state, 'logger', None)
+                if run_logger is not None:
+                    run_logger.log_step(steps, state.pmd.model_dump())
+                    run_logger.log_optimize_step(
+                        steps, report, converged,
+                        thresholds=self._threshold_report(),
+                        details=self.optimizer.method_details(report))
+            else:
+                self.optimizer.record_final_evaluation(state)
+                self.optimizer.note_evaluation(state)
+                # The tail is one evaluation and one printed frame, so it carries
+                # its own row: the frame count and the table row count stay equal,
+                # and the numbers on the line are the ones measured on the
+                # structure the run delivers rather than the previous pair's.
+                converged, report = self.optimizer.convergence(state)
+                self._write_step_output(state, report, steps + 1)
+                run_logger = getattr(state, 'logger', None)
+                if run_logger is not None:
+                    run_logger.log_step(steps + 1, state.pmd.model_dump())
+                    run_logger.log_optimize_step(
+                        steps + 1, report, converged,
+                        thresholds=self._threshold_report(),
+                        details=self.optimizer.method_details(report))
+
+        if crossing_control and not converged:
+            self._write_best_output()
 
         # Log the optimization outcome before settling the runtime
         run_logger = getattr(state, 'logger', None)
@@ -826,6 +934,12 @@ class Optimize(Workflow):
             'Max steps': int(maxit),
             'Cell mode': 'variable' if cell else 'fixed',
         }
+        if hasattr(optimizer, 'cross_search'):
+            setup['Crossing search'] = optimizer.cross_search
+            setup['Crossing trust'] = (
+                optimizer.cross_trust if optimizer.uses_evaluation_control
+                else 'legacy')
+            setup['Crossing recovery'] = bool(optimizer.cross_recovery)
         if cell:
             setup['Cell coupling'] = getattr(optimizer, 'cell_coupling', None)
             pressure = getattr(optimizer, 'external_pressure', None)
@@ -867,6 +981,9 @@ class Optimize(Workflow):
         assert_writable(status_path)
         with open(status_path, 'w') as f:
             f.write(self._status_header() + '\n')
+        if getattr(self.optimizer, 'uses_evaluation_control', False):
+            with open(self._output_path('opt_crossing.jsonl'), 'w') as f:
+                pass
 
     def _status_header(self, terms=()):
         """The column header of `opt_status.txt` for this run.
@@ -960,6 +1077,35 @@ class Optimize(Workflow):
                 % (path, len(lines) - 1))
         with open(path, 'w', encoding='utf-8') as handler:
             handler.write(wanted + chr(10))
+
+    def _write_crossing_trace(self, action=None):
+        """Append one crossing evaluation/action record to the audit trace."""
+        writer = getattr(self.optimizer, 'trace_record', None)
+        if writer is None:
+            return
+        record = writer(action)
+        if record is None:
+            return
+        with open(self._output_path('opt_crossing.jsonl'), 'a') as handler:
+            handler.write(json.dumps(record, default=str) + '\n')
+
+    def _write_best_output(self):
+        """Write the best observed crossing point when the run did not converge."""
+        getter = getattr(self.optimizer, 'best_observation', None)
+        observation = getter() if getter is not None else None
+        if observation is None:
+            return
+        geometry = observation.geometry
+        if not geometry.atoms or not len(np.asarray(geometry.coordinates)):
+            return
+        coordinates = np.asarray(geometry.coordinates, dtype=np.float64)
+        comment = ('Best eval %d  E = %.10f  gap = %.10f  Q = %.6g'
+                   % (observation.eval_id, observation.mean_energy,
+                      observation.gap, observation.Q))
+        comment += lattice_comment(geometry.updates)
+        self._write_xyz(self._output_path('opt_best.xyz'),
+                        list(geometry.atoms), coordinates,
+                        len(geometry.atoms), comment)
 
     def _write_step_output(self, state, report, step, evaluated=None):
         """Write optimization output for the current step.

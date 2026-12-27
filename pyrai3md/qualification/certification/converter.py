@@ -1866,6 +1866,19 @@ def _build_optimize_pairs(config):
             continue
         pairs.append((config_key.split('opt_', 1)[1], value))
 
+    for config_key in ('opt_cross_search', 'opt_cross_trust',
+                       'opt_cross_recovery', 'opt_cross_switch',
+                       'opt_cross_window', 'opt_cross_restarts',
+                       'opt_cross_handoffs', 'opt_cross_near',
+                       'opt_cross_warmup', 'opt_baeka_alpha',
+                       'opt_baeka_sigma', 'opt_baeka_delta',
+                       'opt_baeka_jumps', 'opt_ubp_reseeds',
+                       'opt_sqp_rank_tol'):
+        value = config.get(config_key)
+        if value is None or value == DEFAULT[config_key]:
+            continue
+        pairs.append((config_key.split('opt_', 1)[1], value))
+
     return 'optimize', pairs
 
 

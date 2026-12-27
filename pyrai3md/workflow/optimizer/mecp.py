@@ -37,4 +37,5 @@ class MECPOptimizer(CrossingOptimizer):
     the run reports one direction.
     """
 
+    crossing_method = 'mecp'
     uses_derivative_coupling = False

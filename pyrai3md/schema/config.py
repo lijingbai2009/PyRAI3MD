@@ -294,6 +294,24 @@ DEFAULT = {
     # runs on the gradient difference alone unless the input asks for the
     # coupling explicitly; only `opt_method: meci` reads it.
     'opt_use_nac': False,
+    # Crossing-search controls. The default keeps the projected branching
+    # search while moving the radius decision to the gap/seam residual;
+    # cross_trust=legacy reproduces the old energy-ratio rule exactly.
+    'opt_cross_search': 'projected',
+    'opt_cross_trust': 'residual',
+    'opt_cross_recovery': True,
+    'opt_cross_switch': True,
+    'opt_cross_window': 8,
+    'opt_cross_restarts': 2,
+    'opt_cross_handoffs': 2,
+    'opt_cross_near': 10.0,
+    'opt_cross_warmup': 3,
+    'opt_baeka_alpha': 0.02,
+    'opt_baeka_sigma': 1.0,
+    'opt_baeka_delta': 0.025,
+    'opt_baeka_jumps': '10,10,25,25,100,100,1000,1000,3000',
+    'opt_ubp_reseeds': 2,
+    'opt_sqp_rank_tol': 1.0e-10,
     # --- The path family (`opt_method` mep / irc / neb, `workflow/path.py`) ---
     # These walks evaluate geometries that are not the state's own - a probe held
     # on a hypersphere, or a whole band of images - so `opt_method` is also what
@@ -2083,6 +2101,23 @@ class Optimize(BaseModel):
     # NAC from a skill that offers the channel; a skill without one still
     # falls back to the gradient difference. Only `meci` reads this key.
     opt_use_nac: bool = DEFAULT['opt_use_nac']
+    # Crossing search mode and control. Only meci/mecp read these; the
+    # projected search remains the default and auto must be requested.
+    opt_cross_search: str = DEFAULT['opt_cross_search']
+    opt_cross_trust: str = DEFAULT['opt_cross_trust']
+    opt_cross_recovery: bool = DEFAULT['opt_cross_recovery']
+    opt_cross_switch: bool = DEFAULT['opt_cross_switch']
+    opt_cross_window: int = DEFAULT['opt_cross_window']
+    opt_cross_restarts: int = DEFAULT['opt_cross_restarts']
+    opt_cross_handoffs: int = DEFAULT['opt_cross_handoffs']
+    opt_cross_near: float = DEFAULT['opt_cross_near']
+    opt_cross_warmup: int = DEFAULT['opt_cross_warmup']
+    opt_baeka_alpha: float = DEFAULT['opt_baeka_alpha']
+    opt_baeka_sigma: float = DEFAULT['opt_baeka_sigma']
+    opt_baeka_delta: float = DEFAULT['opt_baeka_delta']
+    opt_baeka_jumps: str = DEFAULT['opt_baeka_jumps']
+    opt_ubp_reseeds: int = DEFAULT['opt_ubp_reseeds']
+    opt_sqp_rank_tol: float = DEFAULT['opt_sqp_rank_tol']
     # Target state to optimize (0-based, 0 = S0). A multi-center search names
     # one index PER CENTER - each center answers on its own ladder - so the
     # field takes a list as well as a scalar; a scalar is read by every center,
@@ -2245,6 +2280,99 @@ class Optimize(BaseModel):
                 'Unknown opt_cell_coupling %r. Options: %s'
                 % (self.opt_cell_coupling, ', '.join(CELL_COUPLING_MODES)))
         self.opt_cell_coupling = coupling
+        return self
+
+    @model_validator(mode='after')
+    def _check_crossing_options(self):
+        method = str(self.opt_method or '').strip().lower()
+        search = str(self.opt_cross_search or '').strip().lower()
+        trust = str(self.opt_cross_trust or '').strip().lower()
+        allowed_search = ('projected', 'auto', 'baeka', 'ubp', 'sqp')
+        if search not in allowed_search:
+            raise ValueError('Unknown opt_cross_search %r. Options: %s'
+                             % (self.opt_cross_search,
+                                ', '.join(allowed_search)))
+        if trust not in ('residual', 'legacy'):
+            raise ValueError('Unknown opt_cross_trust %r. Options: residual, legacy'
+                             % self.opt_cross_trust)
+        self.opt_cross_search = search
+        self.opt_cross_trust = trust
+        def declared(key):
+            return getattr(self, key) != DEFAULT.get(key)
+
+        cross_fields = (
+            'opt_cross_search', 'opt_cross_trust', 'opt_cross_recovery',
+            'opt_cross_switch', 'opt_cross_window', 'opt_cross_restarts',
+            'opt_cross_handoffs', 'opt_cross_near', 'opt_cross_warmup',
+            'opt_baeka_alpha', 'opt_baeka_sigma', 'opt_baeka_delta',
+            'opt_baeka_jumps', 'opt_ubp_reseeds', 'opt_sqp_rank_tol')
+        if method not in ('meci', 'mecp'):
+            named = [key for key in cross_fields if declared(key)]
+            if named:
+                raise ValueError('%s need optimize.method meci or mecp, and '
+                                 'this run asks for %r'
+                                 % (', '.join(named), self.opt_method))
+        for key in ('opt_cross_window', 'opt_cross_restarts',
+                    'opt_cross_handoffs', 'opt_cross_warmup',
+                    'opt_ubp_reseeds'):
+            value = int(getattr(self, key))
+            minimum = 0 if key in ('opt_cross_restarts', 'opt_cross_handoffs',
+                                   'opt_ubp_reseeds') else 1
+            if value < minimum:
+                raise ValueError('%s must be >= %d' % (key, minimum))
+        if self.opt_cross_window < 4 or self.opt_cross_window % 2:
+            raise ValueError('opt_cross_window must be an even integer >= 4')
+        for key in ('opt_cross_near', 'opt_baeka_alpha', 'opt_baeka_sigma',
+                    'opt_baeka_delta'):
+            value = float(getattr(self, key))
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError('%s must be a finite positive number' % key)
+        if float(self.opt_cross_near) < 1.0:
+            raise ValueError('opt_cross_near must be >= 1')
+        tol = float(self.opt_sqp_rank_tol)
+        if not math.isfinite(tol) or not 0.0 < tol < 1.0:
+            raise ValueError('opt_sqp_rank_tol must lie strictly between 0 and 1')
+        jumps = [item.strip() for item in str(self.opt_baeka_jumps).split(',')]
+        try:
+            parsed = [float(item) for item in jumps if item]
+        except ValueError:
+            raise ValueError('opt_baeka_jumps must be comma-separated numbers')
+        if not parsed or any(not math.isfinite(item) or item <= 0 for item in parsed):
+            raise ValueError('opt_baeka_jumps must contain finite positive numbers')
+        if search in ('baeka', 'ubp'):
+            if method != 'meci':
+                raise ValueError('opt_cross_search %r is only defined for meci'
+                                 % search)
+            if self.opt_use_nac:
+                raise ValueError('opt_cross_search %r needs use_nac false' % search)
+            if self.optimize_cell:
+                raise ValueError('opt_cross_search %r is fixed-cell only'
+                                 % search)
+        if search == 'sqp':
+            if method == 'mecp' and self.opt_use_nac:
+                raise ValueError('MECP sqp needs use_nac false')
+            if method == 'meci' and not self.opt_use_nac:
+                raise ValueError('MECI sqp needs use_nac true and a declared coupling pair')
+            if self.optimize_cell:
+                raise ValueError('opt_cross_search sqp is fixed-cell only')
+        if trust == 'legacy' and search != 'projected':
+            raise ValueError('opt_cross_trust legacy is only allowed with '
+                             'opt_cross_search projected')
+        if self.opt_use_rfo and search != 'projected':
+            raise ValueError('use_rfo is only allowed with projected crossing search')
+        baeka_keys = {'opt_baeka_alpha', 'opt_baeka_sigma', 'opt_baeka_delta',
+                      'opt_baeka_jumps'}
+        ubp_keys = {'opt_ubp_reseeds'}
+        sqp_keys = {'opt_sqp_rank_tol'}
+        manual = search in ('projected', 'baeka', 'ubp', 'sqp')
+        if manual:
+            families = {'projected': set(), 'baeka': baeka_keys,
+                        'ubp': ubp_keys, 'sqp': sqp_keys}
+            other = (baeka_keys | ubp_keys | sqp_keys) - families[search]
+            named = sorted(key for key in other if declared(key))
+            if named:
+                raise ValueError('%s belong to another crossing algorithm'
+                                 % ', '.join(named))
         return self
 
 
