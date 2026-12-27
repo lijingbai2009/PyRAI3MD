@@ -48,6 +48,7 @@ import numpy as np
 VALUES = {
     'opt_maxit': (3, 'maxiter'),
     'opt_energy': (4.0e-4, 'energy_threshold'),
+    'opt_gap': (2.0e-5, 'gap_threshold'),
     'opt_grms': (9.0e-4, 'gradient_threshold'),
     'opt_gmax': (1.1e-3, None),
     'opt_drms': (1.3e-3, None),

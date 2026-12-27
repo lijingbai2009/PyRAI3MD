@@ -553,6 +553,11 @@ class TestGetOptimizerFrameworkOnly(unittest.TestCase):
         state.pmd.optimize.opt_use_nac = True
         enabled = Optimize(calculator=calc)
         self.assertTrue(enabled.optimizer.uses_derivative_coupling)
+        # The gap threshold has its own keyword and default (1e-5).
+        self.assertEqual(default.optimizer.gap_threshold, 1.0e-5)
+        state.pmd.optimize.opt_gap = 2.0e-5
+        custom = Optimize(calculator=calc)
+        self.assertEqual(custom.optimizer.gap_threshold, 2.0e-5)
 
 
 
@@ -588,6 +593,23 @@ class TestMethodReadingsForLogAndStatus(unittest.TestCase):
                 {'Negative Modes (model)': 1.0,
                  'Mode Eigenvalue (model)': -0.02}),
             (1.0, -0.02))
+
+    def test_the_crossing_gap_uses_its_own_threshold(self):
+        from pyrai3md.workflow.optimizer.meci import MECIOptimizer
+
+        optimizer = MECIOptimizer(energy_threshold=1.0e-6,
+                                  gap_threshold=1.0e-5)
+        self.assertEqual(optimizer.gap_threshold, 1.0e-5)
+        optimizer.last_crossing = {'gap': 5.0e-6}
+        self.assertTrue(optimizer._extra_criteria({}))
+        # The energy-change threshold no longer decides the gap criterion:
+        # a gap between opt_gap and opt_energy closes only when opt_gap says.
+        optimizer.last_crossing = {'gap': 5.0e-6}
+        optimizer.energy_threshold = 1.0e-2
+        optimizer.gap_threshold = 1.0e-6
+        self.assertFalse(optimizer._extra_criteria({}))
+        optimizer.gap_threshold = 1.0e-5
+        self.assertTrue(optimizer._extra_criteria({}))
 
     def test_the_nac_switch_off_drops_the_coupling_direction(self):
         from types import SimpleNamespace

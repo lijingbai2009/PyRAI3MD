@@ -94,6 +94,10 @@ class Optimizer(ABC):
         Maximum optimization iterations.
     energy_threshold : float
         Energy convergence threshold (absolute value of delta E).
+    gap_threshold : float
+        Energy-gap convergence threshold of a crossing search (`meci`/
+        `mecp`), in Hartree. Kept separate from `energy_threshold`; other
+        searches do not read it.
     gradient_threshold : float
         Gradient RMS convergence threshold.
     gradient_max_threshold : float
@@ -152,6 +156,7 @@ class Optimizer(ABC):
     uses_state_pair = False
 
     def __init__(self, maxiter=100, energy_threshold=1e-6,
+                 gap_threshold=1e-5,
                  gradient_threshold=3e-4,
                  gradient_max_threshold=4.5e-4,
                  displacement_threshold=3e-4,
@@ -170,6 +175,7 @@ class Optimizer(ABC):
                  disp_to_angstrom=BOHR_TO_ANGSTROM):
         self.maxiter = int(maxiter)
         self.energy_threshold = float(energy_threshold)
+        self.gap_threshold = float(gap_threshold)
         self.gradient_threshold = float(gradient_threshold)
         self.gradient_max_threshold = float(gradient_max_threshold)
         self.displacement_threshold = float(displacement_threshold)

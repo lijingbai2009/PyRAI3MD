@@ -164,6 +164,7 @@ OPTIMIZE_TYPES = {
     'opt_method': 's', 'opt_maxit': 'i',
     'opt_energy': 'f', 'opt_grms': 'f', 'opt_gmax': 'f',
     'opt_drms': 'f', 'opt_dmax': 'f',
+    'opt_gap': 'f',
     'opt_csrms': 'f', 'opt_csmax': 'f',
     'opt_cerms': 'f', 'opt_cemax': 'f',
     'opt_pressure': 'f', 'opt_cell_coupling': 's',

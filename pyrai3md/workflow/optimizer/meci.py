@@ -19,8 +19,8 @@ the run prints how many directions it actually had rather than claiming two.
 
 The objective's energy is the average of the two surfaces, so the history,
 the BFGS updates and the step rejection all read one number; the gap is
-judged separately and its target is `opt_energy`, the same keyword that says
-how small an energy change the run counts as none.
+judged separately against `opt_gap` (default 1e-5 Hartree), its own
+threshold rather than the `opt_energy` energy-change criterion.
 
 Oct 10 2026
 By Jingbai Li
@@ -304,10 +304,9 @@ class CrossingOptimizer(MinimaOptimizer):
     def _extra_criteria(self, report):
         """Close the gap, and say what the plane was made of.
 
-        The gap's target is `opt_energy`: the same keyword that names how small
-        an energy change the run counts as none also names how small an energy
-        *difference* it counts as a crossing, and one keyword answers one
-        question.
+        The gap's target is `opt_gap` (default 1e-5 Hartree): a crossing
+        search's two surfaces have to meet within their own tolerance, which
+        is separate from the energy-change criterion `opt_energy`.
         """
         crossing = self.last_crossing
         gap = crossing.get('gap')
@@ -329,7 +328,7 @@ class CrossingOptimizer(MinimaOptimizer):
                 'cell_gap_source', 'not measured this step')
         if gap is None:
             return False
-        return abs(float(gap)) < self.energy_threshold
+        return abs(float(gap)) < self.gap_threshold
 
 
 class MECIOptimizer(CrossingOptimizer):

@@ -1698,6 +1698,7 @@ optimize:
   # the 81-atom crossing cases carry: the cell residual a strain
   # threshold means is size dependent, and this box is the large one.
   opt_energy: 1.0e-4
+  opt_gap: 1.0e-4
   opt_grms: 5.0e-3
   opt_gmax: 5.0e-3
   opt_drms: 2.0e-3

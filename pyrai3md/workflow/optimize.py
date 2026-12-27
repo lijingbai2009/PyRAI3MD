@@ -282,6 +282,7 @@ class Optimize(Workflow):
                 % method)
         opt_maxiter = params.get('opt_maxit', maxiter)
         opt_energy = params.get('opt_energy', energy_threshold)
+        opt_gap = params.get('opt_gap', 1.0e-5)
         opt_grms = params.get('opt_grms', gradient_threshold)
         opt_gmax = params.get('opt_gmax', 4.5e-4)
         opt_drms = params.get('opt_drms', displacement_threshold)
@@ -444,6 +445,7 @@ class Optimize(Workflow):
             method,
             maxiter=opt_maxiter,
             energy_threshold=float(opt_energy),
+            gap_threshold=float(opt_gap),
             gradient_threshold=float(opt_grms),
             gradient_max_threshold=float(opt_gmax),
             displacement_threshold=float(opt_drms),
@@ -754,11 +756,11 @@ class Optimize(Workflow):
                 self.optimizer.cell_strain_rms_threshold)
             thresholds['Cell Strain Max'] = (
                 self.optimizer.cell_strain_max_threshold)
-        # A crossing search judges the gap between its two surfaces against the
-        # same keyword that bounds an energy change, and the row says so.
+        # A crossing search judges the gap between its two surfaces against
+        # its own `opt_gap` threshold, and the row says so.
         gap_key = getattr(self.optimizer, 'gap_report_key', None)
         if gap_key:
-            thresholds[gap_key] = self.optimizer.energy_threshold
+            thresholds[gap_key] = self.optimizer.gap_threshold
         return thresholds
 
     # ---- Unit resolution from skill manifest ----

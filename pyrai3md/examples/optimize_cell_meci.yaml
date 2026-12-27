@@ -144,6 +144,7 @@ optimize:
   state_j: 2
   maxit: 5
   opt_energy: 1.0e-4
+  opt_gap: 1.0e-4
   opt_grms: 1.0e-3
   opt_gmax: 2.0e-3
   opt_drms: 2.0e-3

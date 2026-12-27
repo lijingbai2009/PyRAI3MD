@@ -1769,6 +1769,9 @@ def _build_optimize_pairs(config):
     # while a line that is missing is a different calculation between the two
     # carriers of one case.
     from pyrai3md.schema.config import DEFAULT
+    gap_threshold = config.get('opt_gap')
+    if gap_threshold is not None and gap_threshold != DEFAULT['opt_gap']:
+        pairs.append(('opt_gap', gap_threshold))
     for config_key in ('opt_csrms', 'opt_csmax', 'opt_cerms', 'opt_cemax',
                        'opt_pressure', 'opt_cell_coupling'):
         value = config.get(config_key)

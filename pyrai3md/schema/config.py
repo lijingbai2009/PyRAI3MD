@@ -242,6 +242,10 @@ DEFAULT = {
     'td_converge': 1e-6,
     'opt_converge': False,
     'opt_energy': 1e-6,
+    # Crossing-search (meci/mecp) energy-gap threshold, in Hartree. Kept
+    # separate from `opt_energy`: the gap of two surfaces is judged on its
+    # own tolerance, not on the energy-change convergence criterion.
+    'opt_gap': 1e-5,
     'opt_grms': 3e-4,
     'opt_gmax': 4.5e-4,
     'opt_drms': 1.2e-3,
@@ -2039,6 +2043,9 @@ class Optimize(BaseModel):
                                        # driver is control.driver
     opt_maxit: int = 100               # max optimization iterations
     opt_energy: float = 1e-6           # energy convergence
+    # Energy-gap convergence of a crossing search (`meci`/`mecp`), in
+    # Hartree. Read only by those searches; other methods ignore it.
+    opt_gap: float = DEFAULT['opt_gap']
     opt_grms: float = 3e-4             # gradient RMS convergence
     opt_gmax: float = 4.5e-4           # gradient max convergence
     opt_drms: float = 1.2e-3           # displacement RMS convergence

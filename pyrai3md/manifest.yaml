@@ -115,7 +115,8 @@ input_schema:
       types: pyrai3md.schema.adapter.OPTIMIZE_TYPES
       keywords:
         [multipool, opt_method, opt_maxit, opt_energy, opt_grms, opt_gmax,
-         opt_drms, opt_dmax, opt_csrms, opt_csmax, opt_cerms, opt_cemax,
+         opt_drms, opt_dmax, opt_gap, opt_csrms, opt_csmax, opt_cerms,
+         opt_cemax,
          opt_pressure, opt_cell_coupling, opt_trust_radius, opt_use_rfo,
          opt_use_nac, opt_state_i, opt_state_j, optimize_cell, opt_path_constraint,
          opt_path_radius, opt_path_inner_maxit, opt_path_inner_tol,

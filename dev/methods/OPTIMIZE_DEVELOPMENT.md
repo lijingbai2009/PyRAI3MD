@@ -282,8 +282,11 @@ Convergence requires all of:
 | Displacement RMS | `opt_drms` | 1.2e-3 Bohr |
 | Displacement Max | `opt_dmax` | 1.8e-3 Bohr |
 
+A crossing search (`meci`/`mecp`) additionally requires the gap between its
+two surfaces to satisfy `|E_j - E_i| < opt_gap` (default `1e-5` Ha).
+
 Two further families of row exist for runs that need them, and both are judged
-against the keywords above rather than new ones:
+against the keywords above:
 
 - **A variable-cell run** adds five cell rows and is judged on a pressure and a strain rather than
   on the atomic four; the rows, the thresholds, the runner's checks and the readings are
@@ -291,7 +294,7 @@ against the keywords above rather than new ones:
   atomic criteria above and the two-surface rows below.
 
 - **A two-surface run** adds `Gap (Sd-Si)` (1-based, the pair the input named)
-  and, for the crossing searches, `Crossing Gap` judged against `opt_energy`
+  and, for the crossing searches, `Crossing Gap` judged against `opt_gap`
   beside `Branching Directions`.
 
 **The gradient criteria are judged on the tangential part** when the run declares
@@ -325,6 +328,7 @@ optimize:
   state_i: 1           # → opt_state_i
   maxit: 30            # → opt_maxit
   opt_energy: 1e-6
+  opt_gap: 1e-5        # crossing-search gap threshold (meci/mecp)
   opt_grms: 3e-4
   opt_gmax: 4.5e-4
   opt_drms: 1.2e-3
@@ -614,7 +618,7 @@ from both surfaces: the average gradient with the branching plane removed, plus
 the gap's own slope. At the crossing the second term vanishes and the first is
 what a stationary point of the crossing condition asks to be zero, so the five
 criteria keep their meaning while the gap is judged separately against
-`opt_energy`. The plane is spanned by the gradient difference and, when the
+`opt_gap` (default 1e-5 Ha, independent of `opt_energy`). The plane is spanned by the gradient difference and, when the
 input opts in with `optimize.use_nac: true` (default false), the derivative
 coupling; a pair of different spin has no coupling to span with, so `mecp` drops
 that direction and reports `Branching Directions 1.0` where `meci` with
