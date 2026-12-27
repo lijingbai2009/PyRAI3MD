@@ -197,11 +197,146 @@ def ubp(m, d, c, old=None, weight=1.0, tol=1.0e-12):
     return residual + 2.0 * float(weight) * float(c) * x / n, (x, y), ("seed" if seed else "rotate")
 
 
+def _constraint_columns(d, h=None):
+    columns = [np.asarray(d, dtype=np.float64)]
+    if h is not None:
+        columns.append(np.asarray(h, dtype=np.float64))
+    return np.column_stack(columns)
+
+
+def _normal_basis(A, rtol=1.0e-10):
+    A = np.asarray(A, dtype=np.float64)
+    if A.ndim == 1:
+        A = A[:, None]
+    scale = np.linalg.norm(A, axis=0)
+    if not np.isfinite(scale).all() or float(np.min(scale)) <= 1.0e-12:
+        raise ValueError("zero or invalid constraint")
+    U = A / scale
+    Q, R = np.linalg.qr(U, mode="reduced")
+    singular = np.linalg.svd(R, compute_uv=False)
+    k = A.shape[1]
+    if singular.size < k or singular[-1] <= float(rtol) * singular[0]:
+        raise ValueError("rank deficient branching plane")
+    return A, scale, Q, R, k
+
+
+def cart_split(m, A, c, H, radius, eta=1.0, normal_share=0.5,
+               tangent_cap=None, rtol=1.0e-10):
+    """Normal-first Cartesian split with an inverse-Hessian action.
+
+    ``H`` is a callable returning ``B^{-1} v``; no full null-space basis is
+    formed.  Returns ``(pN, pT, multipliers, info)``.
+    """
+    if not (radius > 0.0 and 0.0 < float(eta) <= 1.0
+            and 0.0 < float(normal_share) <= 1.0):
+        raise ValueError("invalid step controls")
+    A, scale, Q, R, k = _normal_basis(A, rtol=rtol)
+    b = np.zeros(k)
+    b[0] = -float(eta) * float(c)
+    z_full = np.linalg.solve(R.T, b / scale)
+    z = z_full.copy()
+    z_norm = float(np.linalg.norm(z))
+    normal_cap = float(normal_share) * float(radius)
+    normal_fraction = min(1.0, normal_cap / max(z_norm, 1.0e-30))
+    z *= normal_fraction
+    pn = Q @ z
+    H = H if callable(H) else lambda value: np.linalg.solve(H, value)
+    columns = []
+    for index in range(k):
+        columns.append(H(Q[:, index]))
+    W = np.column_stack(columns)
+    u = -H(np.asarray(m, dtype=np.float64))
+    K = Q.T @ W
+    if not np.isfinite(K).all() or float(np.linalg.cond(K)) > 1.0e12:
+        raise ValueError("reset curvature")
+    k_full = np.linalg.solve(K, z_full - Q.T @ u)
+    multipliers = -k_full / scale
+    k_vec = np.linalg.solve(K, z - Q.T @ u)
+    p = u + W @ k_vec
+    pt = p - Q @ (Q.T @ p)
+    remaining = np.sqrt(max(0.0, float(radius) ** 2 - float(pn @ pn)))
+    if tangent_cap is not None:
+        remaining = min(remaining, max(0.0, float(tangent_cap)))
+    tangent_norm = float(np.linalg.norm(pt))
+    tangent_fraction = min(1.0, remaining / max(tangent_norm, 1.0e-30))
+    pt = pt * tangent_fraction
+    if not np.isfinite(pn).all() or not np.isfinite(pt).all():
+        raise ValueError("invalid step")
+    info = {
+        'normal_norm': float(np.linalg.norm(pn)),
+        'tangent_norm': float(np.linalg.norm(pt)),
+        'normal_fraction': float(normal_fraction),
+        'tangent_fraction': float(tangent_fraction),
+        'eta': float(eta),
+    }
+    return pn, pt, multipliers, info
+
+
+def split_step(B, m, A, c, radius, eta=1.0, normal_share=0.5,
+               tangent_cap=None, rtol=1.0e-10):
+    """Dense-model wrapper around :func:`cart_split`."""
+    matrix = np.asarray(B, dtype=np.float64)
+    try:
+        L = np.linalg.cholesky(matrix)
+    except np.linalg.LinAlgError:
+        raise ValueError("curvature model is not positive definite")
+    def action(values):
+        return np.linalg.solve(L.T, np.linalg.solve(L, values))
+    pn, pt, multipliers, info = cart_split(
+        m, A, c, action, radius, eta=eta, normal_share=normal_share,
+        tangent_cap=tangent_cap, rtol=rtol)
+    return pn + pt, multipliers, info
+
+
+class LimitedMemoryBFGS:
+    """Two-loop inverse-Hessian action with a diagonal initial metric."""
+
+    def __init__(self, dimension, memory=10, diagonal=1.0):
+        self.dimension = int(dimension)
+        self.memory = max(int(memory), 1)
+        self.diagonal = float(diagonal)
+        self.pairs = []
+
+    def apply(self, values):
+        q = np.asarray(values, dtype=np.float64).reshape(-1).copy()
+        alphas = []
+        for s, y, rho in reversed(self.pairs):
+            alpha = rho * float(np.dot(s, q))
+            alphas.append(alpha)
+            q = q - alpha * y
+        if self.pairs:
+            s_last, y_last, _rho = self.pairs[-1]
+            yy = float(np.dot(y_last, y_last))
+            gamma = (float(np.dot(s_last, y_last)) / yy
+                     if yy > 1.0e-30 else 1.0)
+        else:
+            gamma = self.diagonal
+        r = gamma * q
+        for (s, y, rho), alpha in zip(self.pairs, reversed(alphas)):
+            beta = rho * float(np.dot(y, r))
+            r = r + s * (alpha - beta)
+        return r
+
+    def update(self, s, y):
+        s = np.asarray(s, dtype=np.float64).reshape(-1)
+        y = np.asarray(y, dtype=np.float64).reshape(-1)
+        sy = float(np.dot(s, y))
+        ss = float(np.dot(s, s))
+        yy = float(np.dot(y, y))
+        if sy <= 0.0 or sy <= 1.0e-10 * np.sqrt(max(ss * yy, 0.0)):
+            return False
+        self.pairs.append((s.copy(), y.copy(), 1.0 / sy))
+        if len(self.pairs) > self.memory:
+            self.pairs = self.pairs[-self.memory:]
+        return True
+
+    def clear(self):
+        self.pairs = []
+
+
 def sqp_step(B, m, d, c, radius, h=None, rtol=1.0e-10):
     """Single/double constraint SQP step, clipped to the radius."""
-    A = np.column_stack([np.asarray(d, dtype=np.float64)]
-                        if h is None else [np.asarray(d, dtype=np.float64),
-                                           np.asarray(h, dtype=np.float64)])
+    A = _constraint_columns(d, h)
     scale = np.linalg.norm(A, axis=0)
     if not np.isfinite(scale).all() or float(np.min(scale)) <= 1.0e-12:
         raise ValueError("zero or invalid constraint")

@@ -631,13 +631,14 @@ class Optimize(Workflow):
                         CrossingAction('finish', event='converged'))
                     break
                 action = self.optimizer.next_action()
-                self._write_crossing_trace(action)
                 if action.kind == 'stall':
+                    self._write_crossing_trace(action)
                     stop_message = (
                         'Optimization stopped after crossing search stalled: %s'
                         % (action.reason or action.event))
                     break
                 if action.kind == 'restore':
+                    self._write_crossing_trace(action)
                     self.optimizer.restore_evaluation(state,
                                                       action.target_eval_id)
                     if action.stage is not None:
@@ -649,20 +650,23 @@ class Optimize(Workflow):
                     self.optimizer.switch_stage(action.stage, action.event)
                 try:
                     state = self.optimizer.compute_next_geometry(state)
+                    self._write_crossing_trace(action)
                 except CrossingStageFailure as error:
                     self.optimizer.mark_stage_failure('solver_failed')
                     retry = self.optimizer.next_action()
-                    self._write_crossing_trace(retry)
                     if retry.kind == 'switch':
                         self.optimizer.switch_stage(retry.stage, retry.event)
                         try:
                             state = self.optimizer.compute_next_geometry(state)
+                            self._write_crossing_trace(retry)
                         except CrossingStageFailure as second:
+                            self._write_crossing_trace(retry)
                             stop_message = (
                                 'Optimization stopped after crossing stage '
                                 'failure: %s' % second)
                             break
                     else:
+                        self._write_crossing_trace(retry)
                         stop_message = (
                             'Optimization stopped after crossing stage '
                             'failure: %s' % (retry.reason or error))

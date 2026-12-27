@@ -34,13 +34,15 @@ import copy
 
 import numpy as np
 
-from ...utilities.lattice import (CELL_COMPONENT_SLOTS,
-                                  stress_to_cell_force)
+from ...utilities.lattice import (CELL_COMPONENT_SLOTS, cell_volume,
+                                  cell_force_to_stress, stress_to_cell_force)
+from ...utilities.units import au_pressure_to_bar
 from .crossing import (CrossingAction, CrossingObservation,
-                       CrossingStageFailure, GeometrySnapshot, at_sigma,
-                       baeka_parts, baeka_update, choose_stage,
-                       damped_bfgs_update, recovery_plan, resize_with_reason,
-                       scores, sqp_step, stalled as crossing_stalled, ubp)
+                       CrossingStageFailure, GeometrySnapshot,
+                       LimitedMemoryBFGS, at_sigma, baeka_parts, baeka_update,
+                       cart_split, choose_stage, damped_bfgs_update,
+                       recovery_plan, resize_with_reason, scores, split_step,
+                       sqp_step, stalled as crossing_stalled, ubp)
 from .minima import MinimaOptimizer
 
 # The weight of the gap's square in the objective. The gap enters as
@@ -54,6 +56,7 @@ GAP_MIXING = 1.0
 # vanishes with the gap does so at the crossing itself, and a derivative
 # coupling that is numerically zero carries no plane to span.
 DIRECTION_FLOOR = 1.0e-12
+_SLOT_ROWS = (0, 1, 1, 2, 2, 2)
 
 
 def _layered_plan(state):
@@ -122,8 +125,7 @@ class CrossingOptimizer(MinimaOptimizer):
         self.initial_trust_radius = float(self.trust_radius)
         # Evaluation-driven control is the new fixed-cell path. Legacy trust
         # and variable-cell runs keep the old MinimaOptimizer loop untouched.
-        self.uses_evaluation_control = (
-            not self.cell_variables and self.cross_trust == 'residual')
+        self.uses_evaluation_control = (self.cross_trust == 'residual')
         self.stage = (None if self.cross_search == 'auto'
                       else self.cross_search)
         self.requested_search = self.cross_search
@@ -146,6 +148,12 @@ class CrossingOptimizer(MinimaOptimizer):
         self._stage_state = {}
         self._last_transition = 'initial'
         self._embedded = False
+        self.normal_share = 0.5
+        self._normal_share_choices = (0.5, 0.35, 0.25)
+        self._normal_share_index = 0
+        self._restart_tried = set()
+        self.lbfgs_threshold = 300
+        self.tangent_cap = None
 
     # ---- Evaluation-driven crossing interface ----
 
@@ -171,6 +179,104 @@ class CrossingOptimizer(MinimaOptimizer):
                     return True
         return len(layers) > 1
 
+    @staticmethod
+    def _active_region_indices(state):
+        tasks = getattr(state, 'theory', None) or []
+        selected = set()
+        for task in tasks:
+            if not isinstance(task, dict):
+                continue
+            partition = task.get('partition_indices') or []
+            if partition:
+                selected.update(int(index) for index in partition)
+        if not selected:
+            for task in tasks:
+                if not isinstance(task, dict):
+                    continue
+                layer = task.get('layer_id')
+                if layer == 0 and int(task.get('contribution', 1) or 0) != 0:
+                    for index in task.get('region_indices') or []:
+                        selected.add(int(index))
+        return sorted(index for index in selected if index >= 0)
+
+    @staticmethod
+    def _vector_region_stats(values, natom, indices):
+        array = np.asarray(values, dtype=np.float64).reshape(-1)
+        if array.size < 3 * natom:
+            return None
+        atoms = array[:3 * natom].reshape(natom, 3)
+        active = sorted(set(int(index) for index in indices
+                            if 0 <= int(index) < natom))
+        mask = np.zeros(natom, dtype=bool)
+        if active:
+            mask[active] = True
+        groups = {}
+        if active:
+            groups['qm'] = atoms[mask]
+            groups['mm'] = atoms[~mask]
+        groups['global'] = atoms
+        result = {'qm_indices': active}
+        for name, block in groups.items():
+            if block.size:
+                result[name + '_gradient_rms'] = float(
+                    np.sqrt(np.sum(block * block) / block.size))
+                result[name + '_gradient_max'] = float(np.max(np.abs(block)))
+            else:
+                result[name + '_gradient_rms'] = None
+                result[name + '_gradient_max'] = None
+        active_atoms = atoms[mask] if active else np.zeros((0, 3))
+        if active_atoms.size:
+            result['qm_atom_count'] = int(active_atoms.shape[0])
+            result['mm_atom_count'] = int(natom - active_atoms.shape[0])
+        else:
+            result['qm_atom_count'] = 0
+            result['mm_atom_count'] = int(natom)
+        return result
+
+    @staticmethod
+    def _step_region_stats(observation, displacement):
+        data = observation.raw_parts
+        natom = int(data.get('natom', 0) or 0)
+        if natom <= 0:
+            return None
+        array = np.asarray(displacement, dtype=np.float64).reshape(-1)
+        if array.size < 3 * natom:
+            return None
+        atoms = array[:3 * natom].reshape(natom, 3)
+        lengths = np.linalg.norm(atoms, axis=1)
+        active = sorted(set(int(index)
+                            for index in data.get('active_indices') or []
+                            if 0 <= int(index) < natom))
+        mask = np.zeros(natom, dtype=bool)
+        if active:
+            mask[active] = True
+        result = {'qm_indices': active}
+        for name, selected in (
+                ('qm', mask if active else np.zeros(natom, dtype=bool)),
+                ('mm', ~mask if active else np.ones(natom, dtype=bool)),
+                ('global', np.ones(natom, dtype=bool))):
+            values = lengths[selected]
+            if values.size:
+                result[name + '_step_rms'] = float(
+                    np.sqrt(np.mean(values * values)))
+                result[name + '_step_max'] = float(np.max(values))
+                result[name + '_max_atom_displacement'] = float(
+                    np.max(values))
+            else:
+                result[name + '_step_rms'] = None
+                result[name + '_step_max'] = None
+                result[name + '_max_atom_displacement'] = None
+        return result
+
+    def _bohr_coordinates(self, state):
+        coordinates = (np.asarray(state.coordinates, dtype=np.float64)
+                       .reshape(-1) * self.coord_to_bohr)
+        if self.cell_variables:
+            lattice = self._cell_lattice(state)
+            components = lattice.reshape(-1)[list(CELL_COMPONENT_SLOTS)]
+            coordinates = np.concatenate((coordinates, components))
+        return coordinates
+
     def _geometry_snapshot(self, state):
         atoms = copy.deepcopy(getattr(state, 'atoms', None))
         coordinates = np.asarray(state.coordinates, dtype=np.float64).copy()
@@ -184,6 +290,16 @@ class CrossingOptimizer(MinimaOptimizer):
                                 updates=updates)
 
     def _active_projection(self, state, vector):
+        array = np.asarray(vector, dtype=np.float64).reshape(-1)
+        tail = None
+        atomic_size = array.size
+        coordinates = getattr(state, 'coordinates', None)
+        if coordinates is not None:
+            natom = int(np.asarray(coordinates).reshape(-1, 3).shape[0])
+            atomic_size = 3 * natom
+            if array.size > atomic_size:
+                tail = array[atomic_size:].copy()
+                array = array[:atomic_size].copy()
         plan = None
         if hasattr(state, 'constraint_plan'):
             try:
@@ -191,16 +307,49 @@ class CrossingOptimizer(MinimaOptimizer):
             except Exception:
                 plan = None
         if plan is None or getattr(plan, 'is_empty', True):
-            array = np.asarray(vector, dtype=np.float64).reshape(-1)
-            return array.copy(), int(array.size), None
+            result = array.copy()
+            count = int(array.size)
+            if tail is not None:
+                result = np.concatenate((result, tail))
+                count += int(tail.size)
+            return result, count, None
         from ..constraints import runtime as constraint_runtime
-        split = constraint_runtime.constraint_split(state, vector)
+        split = constraint_runtime.constraint_split(state, array)
         if split is None:
-            array = np.asarray(vector, dtype=np.float64).reshape(-1)
-            return array.copy(), int(array.size), None
-        return (np.asarray(split['tangent'], dtype=np.float64).reshape(-1).copy(),
-                int(split.get('mobile_components', np.asarray(vector).size)),
-                split)
+            result = array.copy()
+            count = int(array.size)
+            if tail is not None:
+                result = np.concatenate((result, tail))
+                count += int(tail.size)
+            return result, count, None
+        result = np.asarray(split['tangent'], dtype=np.float64).reshape(-1).copy()
+        count = int(split.get('mobile_components', array.size))
+        if tail is not None:
+            result = np.concatenate((result, tail))
+            count += int(tail.size)
+        return result, count, split
+
+    @staticmethod
+    def _cell_force_from_stress(stress, lattice_bohr, pressure_au=0.0):
+        array = np.asarray(stress, dtype=np.float64)
+        if array.shape != (3, 3):
+            return None
+        if pressure_au:
+            array = array + pressure_au * np.eye(3)
+        row = stress_to_cell_force(array, lattice_bohr).reshape(-1)
+        return row[list(CELL_COMPONENT_SLOTS)].copy()
+
+    def _cell_state_force(self, state, index, lattice_bohr):
+        reader = getattr(state, 'state_stress', None)
+        stress = reader(index) if callable(reader) else None
+        if stress is None:
+            return None
+        return self._cell_force_from_stress(stress, lattice_bohr,
+                                            self.pressure_au)
+
+    def _cell_state_force_from_stress(self, stress, lattice_bohr):
+        return self._cell_force_from_stress(stress, lattice_bohr,
+                                            self.pressure_au)
 
     def _build_observation(self, state, eval_id):
         energy_i, energy_j, gradient_i, gradient_j = self._extract_pair(state)
@@ -212,59 +361,48 @@ class CrossingOptimizer(MinimaOptimizer):
         mean_energy = float(self._enthalpy(state, 0.5 * (energy_i + energy_j)))
         mean_gradient = 0.5 * (gradient_i + gradient_j)
         gap_direction = gradient_j - gradient_i
+        atomic_size = gradient_i.size
+        cell_gap_source = 'state-resolved stress'
+        if self.cell_variables:
+            lattice_bohr = self._cell_lattice(state)
+            force_i = self._cell_state_force(state, self.active_state,
+                                             lattice_bohr)
+            force_j = self._cell_state_force(state, self.active_state_j,
+                                             lattice_bohr)
+            if force_i is not None and force_j is not None:
+                mean_gradient = np.concatenate((mean_gradient,
+                                                0.5 * (force_i + force_j)))
+                gap_direction = np.concatenate((gap_direction,
+                                                force_j - force_i))
+            elif _layered_plan(state) and state.active_stress() is not None:
+                whole = self._cell_state_force_from_stress(
+                    state.active_stress(), lattice_bohr)
+                mean_gradient = np.concatenate((mean_gradient, whole))
+                gap_direction = np.concatenate(
+                    (gap_direction, np.zeros(len(CELL_COMPONENT_SLOTS))))
+                cell_gap_source = 'none: box carried by outer layer'
+            else:
+                raise ValueError(
+                    'variable-cell crossing needs state-resolved stress for '
+                    'both surfaces')
         coupling = (self._derivative_coupling(state)
                     if self.uses_derivative_coupling else None)
         if coupling is not None:
             coupling = np.asarray(coupling, dtype=np.float64).reshape(-1)
-            if coupling.size != gap_direction.size:
+            if coupling.size != atomic_size:
                 raise ValueError('crossing derivative coupling has the wrong shape')
             if not np.isfinite(coupling).all():
                 raise ValueError('crossing evaluation has a nonfinite coupling')
+            if self.cell_variables:
+                coupling = np.concatenate((coupling, np.zeros(
+                    mean_gradient.size - atomic_size)))
         active_gradient, active_components, _split = self._active_projection(
             state, mean_gradient)
         active_gap, _count, _ = self._active_projection(state, gap_direction)
         active_coupling = (self._active_projection(state, coupling)[0]
                            if coupling is not None else None)
-        drop_reasons = []
-        candidate_rows = [('gap', active_gap)]
-        if self.uses_derivative_coupling:
-            if active_coupling is None:
-                drop_reasons.append(('coupling', 'missing'))
-            else:
-                candidate_rows.append(('coupling', active_coupling))
-        kept = []
-        residual = active_gradient.copy()
-        for name, row in candidate_rows:
-            if not np.isfinite(row).all():
-                drop_reasons.append((name, 'nonfinite'))
-                continue
-            norm = float(np.linalg.norm(row))
-            if norm < DIRECTION_FLOOR:
-                drop_reasons.append((name, 'zero'))
-                continue
-            orthogonal = row.copy()
-            for _previous_name, previous_row, weight in kept:
-                orthogonal = (orthogonal
-                              - float(np.dot(orthogonal, previous_row)) / weight
-                              * previous_row)
-            norm2 = float(np.dot(orthogonal, orthogonal))
-            if norm2 < DIRECTION_FLOOR * DIRECTION_FLOOR:
-                drop_reasons.append((name, 'dependent'))
-                continue
-            residual = residual - float(np.dot(residual, orthogonal)) / norm2 * orthogonal
-            kept.append((name, orthogonal, norm2))
-        effective = residual.copy()
-        gap_row = next((row for name, row, _weight in kept if name == 'gap'), None)
-        if gap_row is not None:
-            effective = effective + (GAP_MIXING * gap) * gap_row / float(np.linalg.norm(gap_row))
-        seam_rms = float(np.sqrt(np.sum(residual * residual)
-                                 / max(active_components, 1)))
-        seam_max = float(np.max(np.abs(residual))) if residual.size else 0.0
-        score_s, score_q = scores(gap, residual, self.gap_threshold,
-                                  self.gradient_threshold,
-                                  self.gradient_max_threshold,
-                                  count=active_components)
         geometry = self._geometry_snapshot(state)
+        atomic_size = mean_gradient.size - (6 if self.cell_variables else 0)
         return CrossingObservation(
             eval_id=int(eval_id), stage=self.stage,
             requested=self.requested_search, gap=gap,
@@ -273,20 +411,113 @@ class CrossingOptimizer(MinimaOptimizer):
             mean_gradient=mean_gradient, gap_direction=gap_direction,
             coupling_direction=coupling, active_gradient=active_gradient,
             active_gap=active_gap, active_coupling=active_coupling,
-            effective_gradient=effective, residual=residual,
-            directions=tuple(name for name, _row, _w in kept),
-            direction_rows=tuple(row for _name, row, _w in kept),
-            drop_reasons=tuple(drop_reasons), rank=len(kept),
+            effective_gradient=active_gradient.copy(),
+            residual=active_gradient.copy(), directions=(), direction_rows=(),
+            drop_reasons=(), rank=0,
             gap_norm=float(np.linalg.norm(gap_direction)),
             coupling_norm=(float(np.linalg.norm(coupling))
                            if coupling is not None else None),
-            seam_rms=seam_rms, seam_max=seam_max, S=score_s, Q=score_q,
+            seam_rms=0.0, seam_max=0.0, S=0.0, Q=0.0,
             active_components=int(active_components), geometry=geometry,
             radius_before=float(self.trust_radius),
             radius_after=float(self.trust_radius),
             raw_parts={'m': active_gradient.copy(), 'd': active_gap.copy(),
                        'h': (None if active_coupling is None
-                             else active_coupling.copy())})
+                             else active_coupling.copy()),
+                       'natom': int(atomic_size // 3),
+                       'active_indices': self._active_region_indices(state),
+                       'cell_gap_source': cell_gap_source})
+
+    def _finalize_observation(self, obs):
+        """Compute seam directions, residual, rank and scores once per point.
+
+        The stage basis must already be prepared.  The independent
+        single-direction monitor is kept beside the accepted direction set so
+        an estimated UBP plane cannot hide a nonzero raw seam gradient.
+        """
+        candidate_rows = [('gap', obs.active_gap)]
+        drop_reasons = []
+        if self.uses_derivative_coupling:
+            if obs.active_coupling is None:
+                drop_reasons.append(('coupling', 'missing'))
+            else:
+                candidate_rows.append(('coupling', obs.active_coupling))
+        extra = obs.raw_parts.pop('extra_directions', None)
+        if extra:
+            candidate_rows.extend(extra)
+
+        def analysed(rows):
+            kept = []
+            residual = obs.active_gradient.copy()
+            reasons = []
+            for name, row in rows:
+                array = np.asarray(row, dtype=np.float64)
+                if not np.isfinite(array).all():
+                    reasons.append((name, 'nonfinite'))
+                    continue
+                norm = float(np.linalg.norm(array))
+                if norm < DIRECTION_FLOOR:
+                    reasons.append((name, 'zero'))
+                    continue
+                orthogonal = array.copy()
+                for _previous_name, previous_row, weight in kept:
+                    orthogonal = (orthogonal
+                                  - float(np.dot(orthogonal, previous_row))
+                                  / weight * previous_row)
+                norm2 = float(np.dot(orthogonal, orthogonal))
+                if norm2 < DIRECTION_FLOOR * DIRECTION_FLOOR:
+                    reasons.append((name, 'dependent'))
+                    continue
+                residual = (residual
+                            - float(np.dot(residual, orthogonal)) / norm2
+                            * orthogonal)
+                kept.append((name, orthogonal, norm2))
+            return kept, residual, reasons
+
+        kept, residual, reasons = analysed(candidate_rows)
+        reasons = list(drop_reasons) + reasons
+        # Independent single-direction monitor: only the energy-gap direction
+        # is removed (and only when it is valid).
+        single_kept, single_residual, _ = analysed([('gap', obs.active_gap)])
+        seam_rms = float(np.sqrt(np.sum(residual * residual)
+                                 / max(obs.active_components, 1)))
+        seam_max = float(np.max(np.abs(residual))) if residual.size else 0.0
+        single_rms = float(np.sqrt(np.sum(single_residual * single_residual)
+                                   / max(obs.active_components, 1)))
+        single_max = (float(np.max(np.abs(single_residual)))
+                      if single_residual.size else 0.0)
+        score_s, score_q = scores(obs.gap, residual, self.gap_threshold,
+                                  self.gradient_threshold,
+                                  self.gradient_max_threshold,
+                                  count=obs.active_components)
+        effective = residual.copy()
+        gap_row = next((row for name, row, _weight in kept
+                        if name == 'gap'), None)
+        if gap_row is not None:
+            effective = effective + (GAP_MIXING * obs.gap) * gap_row / float(
+                np.linalg.norm(gap_row))
+        if self.stage == 'ubp':
+            ubp_gradient = obs.raw_parts.get('ubp_gradient')
+            if ubp_gradient is not None:
+                effective = np.asarray(ubp_gradient, dtype=np.float64).copy()
+        obs.residual = residual
+        obs.effective_gradient = effective
+        obs.directions = tuple(name for name, _row, _w in kept)
+        obs.direction_rows = tuple(row for _name, row, _w in kept)
+        obs.drop_reasons = tuple(reasons)
+        obs.rank = len(kept)
+        obs.seam_rms = seam_rms
+        obs.seam_max = seam_max
+        obs.S = score_s
+        obs.Q = score_q
+        obs.raw_parts['single_residual'] = single_residual.copy()
+        obs.raw_parts['single_seam_rms'] = single_rms
+        obs.raw_parts['single_seam_max'] = single_max
+        obs.raw_parts['single_rank'] = len(single_kept)
+        obs.raw_parts['region_stats'] = self._vector_region_stats(
+            residual, int(obs.raw_parts.get('natom', 0) or 0),
+            obs.raw_parts.get('active_indices') or [])
+        return obs
 
     def _set_constraint_reading(self, state, gradient):
         self.constraint_split = None
@@ -298,10 +529,15 @@ class CrossingOptimizer(MinimaOptimizer):
             return None
         from ..constraints import runtime as constraint_runtime
         from ..constraints import projection
-        self.constraint_split = constraint_runtime.constraint_split(
-            state, np.asarray(gradient, dtype=np.float64))
         natom = int(np.asarray(state.coordinates, dtype=np.float64)
                     .reshape(-1, 3).shape[0])
+        vector = np.asarray(gradient, dtype=np.float64).reshape(-1)
+        if vector.size > 3 * natom:
+            self.constraint_split = constraint_runtime.constraint_split(
+                state, vector[:3 * natom])
+        else:
+            self.constraint_split = constraint_runtime.constraint_split(
+                state, vector)
         self._frozen_mask = projection.build_fix_mask(plan, natom)
         return self.constraint_split
 
@@ -360,6 +596,10 @@ class CrossingOptimizer(MinimaOptimizer):
             'mean_energy': obs.mean_energy,
             'gap_norm': obs.gap_norm,
             'coupling_norm': obs.coupling_norm,
+            'single_seam_rms': obs.raw_parts.get('single_seam_rms'),
+            'single_seam_max': obs.raw_parts.get('single_seam_max'),
+            'region_stats': obs.raw_parts.get('region_stats'),
+            'step_metrics': obs.raw_parts.get('step_metrics'),
         }
         return record
 
@@ -401,7 +641,24 @@ class CrossingOptimizer(MinimaOptimizer):
                 and self._last_step.get('eval_id') == self._previous.eval_id
                 and self._last_step.get('touched')):
             self._good_radius = self._last_step.get('radius')
+
+    def _remember_snapshot(self, obs):
         self._restore_snapshots[obs.eval_id] = obs
+        keep = set()
+        if self._current is not None:
+            keep.add(self._current.eval_id)
+        if self._previous is not None:
+            keep.add(self._previous.eval_id)
+        if self._best_gap is not None:
+            keep.add(self._best_gap.get('eval_id'))
+        for best in self._stage_best.values():
+            keep.add(best.get('eval_id'))
+        if obs is not None:
+            keep.add(obs.eval_id)
+        keep.discard(None)
+        self._restore_snapshots = {
+            key: value for key, value in self._restore_snapshots.items()
+            if key in keep}
 
     def observe_evaluation(self, state, evaluation_id, final=False):
         """Ingest one valid electronic evaluation exactly once."""
@@ -412,15 +669,23 @@ class CrossingOptimizer(MinimaOptimizer):
             return self._current
         self._ensure_stage(state)
         obs = self._build_observation(state, evaluation_id)
+        previous = self._current
+        provisional_baseline = bool(
+            self._needs_baseline or previous is None
+            or self._last_step is None
+            or self._last_step.get('eval_id') != previous.eval_id)
+        if not final:
+            self._prepare_stage_basis(obs, previous, provisional_baseline)
+        self._finalize_observation(obs)
+        if not final:
+            self._update_stage_warmup(obs)
         split = self._set_constraint_reading(state, obs.effective_gradient)
         obs.raw_parts['constraint_split'] = split
         self._resize_on_arrival(obs)
-        coordinates = np.asarray(state.coordinates, dtype=np.float64).reshape(-1)
-        coordinates = coordinates * self.coord_to_bohr
+        coordinates = self._bohr_coordinates(state)
         step_gradient = self._step_gradient(obs.effective_gradient)
         self._update_history(obs.mean_energy, step_gradient, coordinates)
         baseline = obs.event == 'baseline'
-        previous = self._current
         obs.raw_parts['is_baseline'] = baseline
         obs.raw_parts['step_gradient'] = step_gradient.copy()
         obs.raw_parts['delta_e_valid'] = bool(previous is not None and not baseline)
@@ -430,10 +695,10 @@ class CrossingOptimizer(MinimaOptimizer):
             obs.raw_parts['delta_e'] = 0.0
         obs.raw_parts['disp_valid'] = bool(not baseline
                                            and self.last_displacement is not None)
-        self._prepare_stage_observation(obs, previous, baseline, final=final)
         self._record_observation(obs)
         self._previous = previous
         self._current = obs
+        self._remember_snapshot(obs)
         self._observed_unstepped = True
         self._pending_action = None
         self.last_crossing = {
@@ -449,6 +714,13 @@ class CrossingOptimizer(MinimaOptimizer):
             'handoff_count': self._handoff_count,
             'best_eval_id': (self._best_gap or {}).get('eval_id'),
         }
+        if self.cell_variables:
+            atomic_size = 3 * int(obs.raw_parts.get('natom', 0) or 0)
+            cell_gap = np.asarray(obs.active_gap, dtype=np.float64)[atomic_size:]
+            self.last_crossing['cell_gap_norm'] = float(
+                np.linalg.norm(cell_gap))
+            self.last_crossing['cell_gap_source'] = obs.raw_parts.get(
+                'cell_gap_source', 'state-resolved stress')
         return obs
 
     def next_action(self):
@@ -517,8 +789,60 @@ class CrossingOptimizer(MinimaOptimizer):
             action = CrossingAction('stall', event='stalled',
                                     reason=reason or 'no restore target')
         elif int(target) == int(obs.eval_id):
-            action = CrossingAction('stall', event='stalled',
-                                    reason='best crossing point is current')
+            tried = {index for (eval_id, index) in self._restart_tried
+                     if eval_id == obs.eval_id}
+            choices = [index for index in range(len(self._normal_share_choices))
+                       if index not in tried
+                       and index != self._normal_share_index]
+            if (not self.cross_recovery
+                    or self._restart_count >= self.cross_restarts
+                    or not choices):
+                action = CrossingAction(
+                    'stall', event='stalled',
+                    reason='best crossing point is current and no restart profile remains')
+            else:
+                index = choices[0]
+                self._restart_tried.add((obs.eval_id, index))
+                self._normal_share_index = index
+                self.normal_share = float(self._normal_share_choices[index])
+                self._restart_count += 1
+                self.trust_radius = (float(radius) if radius is not None
+                                     else float(min(self.initial_trust_radius,
+                                                    max(10.0 * self.TRUST_RADIUS_MIN,
+                                                        self.initial_trust_radius / 2.0))))
+                self.history = {'energies': [], 'gradients': [],
+                                'displacements': [], 'coordinates': []}
+                self._inv_hessian = None
+                self._hessian = None
+                self.last_displacement = None
+                self.step_base = (None, None, None, None)
+                self._last_step = None
+                self._window.clear()
+                self._recent_gaps.clear()
+                self._needs_baseline = True
+                self._previous = None
+                data = self._stage_state.setdefault(self.stage, {})
+                for key in ('hessian', 'lbfgs', 'last_point', 'multipliers',
+                            'last_update', 'reset'):
+                    data.pop(key, None)
+                coordinates = (np.asarray(obs.geometry.coordinates,
+                                          dtype=np.float64).reshape(-1)
+                               * self.coord_to_bohr)
+                if self.cell_variables:
+                    lattice = np.asarray(
+                        obs.geometry.updates.get('lattice_vector') or [],
+                        dtype=np.float64)
+                    if lattice.size == 9:
+                        coordinates = np.concatenate(
+                            (coordinates,
+                             (lattice.reshape(3, 3) * self.coord_to_bohr)
+                             .reshape(-1)[list(CELL_COMPONENT_SLOTS)]))
+                self._update_history(
+                    obs.mean_energy,
+                    self._step_gradient(obs.effective_gradient), coordinates)
+                action = CrossingAction('restart', event=reason,
+                                        reason='in-place crossing restart %.2f'
+                                        % self.normal_share)
         else:
             next_stage = None
             if (self.cross_search == 'auto' and self.cross_switch
@@ -576,14 +900,26 @@ class CrossingOptimizer(MinimaOptimizer):
             obs.raw_parts['delta_e_valid'] = False
             obs.raw_parts['disp_valid'] = False
             obs.raw_parts['delta_e'] = 0.0
-            self._prepare_stage_observation(obs, None, True)
+            self._prepare_stage_basis(obs, None, True)
+            self._finalize_observation(obs)
+            self._update_stage_warmup(obs)
             coordinates = (np.asarray(obs.geometry.coordinates,
                                       dtype=np.float64).reshape(-1)
                            * self.coord_to_bohr)
+            if self.cell_variables:
+                lattice = np.asarray(
+                    obs.geometry.updates.get('lattice_vector') or [],
+                    dtype=np.float64)
+                if lattice.size == 9:
+                    coordinates = np.concatenate(
+                        (coordinates,
+                         (lattice.reshape(3, 3) * self.coord_to_bohr)
+                         .reshape(-1)[list(CELL_COMPONENT_SLOTS)]))
             self._update_history(
                 obs.mean_energy,
                 self._step_gradient(obs.effective_gradient), coordinates)
             self._record_observation(obs)
+            self._remember_snapshot(obs)
         self._pending_action = None
         return self
 
@@ -621,28 +957,45 @@ class CrossingOptimizer(MinimaOptimizer):
                 data.pop(key, None)
         return state
 
-    def _take_bfgs_step(self, state, observation, model_gradient):
-        gradient = self._step_gradient(np.asarray(model_gradient,
-                                                  dtype=np.float64).reshape(-1))
-        if self.history['gradients']:
-            self.history['gradients'][-1] = gradient.copy()
-        displacement = self._compute_step(gradient)
+    def _apply_cartesian_displacement(self, state, observation, displacement,
+                                      step_model=None, direction_source=None):
         coords_2d = np.asarray(state.coordinates, dtype=np.float64)
-        coords_bohr = coords_2d.reshape(-1) * self.coord_to_bohr
-        displacement = self.apply_constraint(state, displacement)
-        displacement = self._apply_trust_radius(displacement)
-        self.last_displacement = displacement.copy()
-        if self.history['displacements']:
-            self.history['displacements'][-1] = displacement.copy()
+        atomic_size = coords_2d.size
+        vector = np.asarray(displacement, dtype=np.float64).reshape(-1)
+        lattice = self._cell_lattice(state) if self.cell_variables else None
+        if self.cell_variables:
+            if vector.size < atomic_size + len(CELL_COMPONENT_SLOTS):
+                raise ValueError('variable-cell crossing step has no lattice part')
+            atomic = self.apply_constraint(state, vector[:atomic_size])
+            cell_step = vector[atomic_size:atomic_size + len(CELL_COMPONENT_SLOTS)]
+            vector = np.concatenate((atomic, cell_step))
+            vector = self._apply_trust_radius(vector)
+            cell_step = vector[atomic_size:]
+            direction = self._cell_direction(lattice)
+            if direction is not None and cell_step.size:
+                cell_step = np.dot(cell_step, direction) * direction
+                vector = np.concatenate((vector[:atomic_size], cell_step))
         else:
-            self.history['displacements'].append(displacement.copy())
+            vector = self.apply_constraint(state, vector)
+            vector = self._apply_trust_radius(vector)
+        self.last_displacement = vector.copy()
+        if self.history['displacements']:
+            self.history['displacements'][-1] = vector.copy()
+        else:
+            self.history['displacements'].append(vector.copy())
         image = getattr(getattr(state, 'pmd', None), 'system', None)
         image = getattr(image, 'image', None) if image is not None else None
-        self.step_base = (coords_bohr[:coords_2d.size].copy(), coords_2d.copy(),
-                          None, copy.deepcopy(image))
-        self._apply_step(state, coords_bohr[:coords_2d.size], coords_2d,
-                         None, displacement, image=copy.deepcopy(image))
-        norm = float(np.linalg.norm(displacement))
+        coords_bohr = coords_2d.reshape(-1) * self.coord_to_bohr
+        self.step_base = (coords_bohr.copy(), coords_2d.copy(), lattice,
+                          copy.deepcopy(image))
+        self._apply_step(state, coords_bohr, coords_2d, lattice, vector,
+                         image=copy.deepcopy(image))
+        norm = float(np.linalg.norm(vector))
+        metrics = observation.raw_parts.setdefault('step_metrics', {})
+        metrics.setdefault('step_model', step_model or self.stage)
+        metrics.setdefault('direction_source', direction_source or self.stage)
+        metrics['step_norm'] = norm
+        metrics['region_stats'] = self._step_region_stats(observation, vector)
         self._last_step = {
             'eval_id': observation.eval_id,
             'radius': float(self.trust_radius),
@@ -653,6 +1006,17 @@ class CrossingOptimizer(MinimaOptimizer):
         self._observed_unstepped = False
         self._pending_action = None
         return state
+
+    def _take_bfgs_step(self, state, observation, model_gradient):
+        gradient = self._step_gradient(np.asarray(model_gradient,
+                                                  dtype=np.float64).reshape(-1))
+        if self.history['gradients']:
+            self.history['gradients'][-1] = gradient.copy()
+        displacement = self._compute_step(gradient)
+        return self._apply_cartesian_displacement(
+            state, observation, displacement, step_model=self.stage,
+            direction_source=('analytic_gap' if self.stage == 'projected'
+                              else self.stage))
 
     def compute_next_geometry(self, state):
         if self._current is None:
@@ -667,6 +1031,15 @@ class CrossingOptimizer(MinimaOptimizer):
             model = self._baeka_gradient(observation)
             return self._take_bfgs_step(state, observation, model)
         if self.stage == 'ubp':
+            data = self._stage_state.setdefault('ubp', {})
+            basis = data.get('basis')
+            if (observation.raw_parts.get('ubp_flag') == 'rotate'
+                    and basis is not None):
+                data['label'] = 'UBP'
+                A = np.column_stack([observation.active_gap, basis[1]])
+                return self._split_cartesian_step(
+                    state, observation, A, observation.gap, 0.5, data,
+                    'estimated_ubp')
             model = self._ubp_gradient(observation)
             return self._take_bfgs_step(state, observation, model)
         if self.stage == 'sqp':
@@ -676,13 +1049,13 @@ class CrossingOptimizer(MinimaOptimizer):
     def _stage_seed(self, observation):
         self._stage_state.setdefault(self.stage, {})
 
-    def _prepare_stage_observation(self, obs, previous, baseline, final=False):
-        if final:
-            return
+    def _prepare_stage_basis(self, obs, previous, baseline):
         if self.stage == 'baeka':
             self._prepare_baeka(obs, previous, baseline)
         elif self.stage == 'ubp':
             self._prepare_ubp(obs, previous, baseline)
+
+    def _update_stage_warmup(self, obs):
         if (self.cross_search == 'auto' and self.stage == 'projected'
                 and self.crossing_method == 'meci'
                 and self.uses_derivative_coupling):
@@ -757,7 +1130,7 @@ class CrossingOptimizer(MinimaOptimizer):
                 data['initialized'] = True
                 data['seed_count'] = 0
             else:
-                count += 1
+                count = int(data.get('seed_count', 0)) + 1
                 if count > self.ubp_reseeds:
                     data['basis'] = None
                     data['last_flag'] = 'degenerate'
@@ -769,6 +1142,9 @@ class CrossingOptimizer(MinimaOptimizer):
         else:
             data['initialized'] = True
             data['seed_count'] = 0
+            # The rotated basis is the direction set the step actually uses;
+            # expose both columns to the one seam/rank/score computation.
+            obs.raw_parts['extra_directions'] = [('ubp', basis[1])]
         data['basis'] = basis
         data['last_flag'] = flag
         obs.raw_parts['ubp_flag'] = flag
@@ -811,79 +1187,152 @@ class CrossingOptimizer(MinimaOptimizer):
                          else observation.raw_parts.get('ubp_flag'))})
         return model
 
+    @staticmethod
+    def _columns_consistent(previous, current):
+        if previous is None or current is None:
+            return False
+        if previous.shape != current.shape:
+            return False
+        for left, right in zip(previous.T, current.T):
+            left_norm = float(np.linalg.norm(left))
+            right_norm = float(np.linalg.norm(right))
+            if left_norm <= 1.0e-12 or right_norm <= 1.0e-12:
+                return False
+            if float(np.dot(left, right)) / (left_norm * right_norm) <= 0.9:
+                return False
+        return True
+
+    def _split_cartesian_step(self, state, observation, A, c, eta,
+                              data, source):
+        n = observation.active_gradient.size
+        coords = self._bohr_coordinates(state)
+        previous = data.get('last_point')
+        use_memory = n > self.lbfgs_threshold
+        reset = False
+        if use_memory:
+            model = data.get('lbfgs')
+            if model is None or model.dimension != n:
+                model = LimitedMemoryBFGS(n)
+            if previous is not None and previous.get('coords') is not None:
+                if (not self._columns_consistent(previous.get('A'), A)
+                        or observation.raw_parts.get('is_baseline', True)):
+                    model.clear()
+                    reset = True
+                elif previous['coords'].size == coords.size:
+                    lam_prev = np.asarray(previous['lambda'], dtype=np.float64)
+                    gradient_prev = previous['m'] + previous['A'] @ lam_prev
+                    gradient_cur = observation.active_gradient + A @ lam_prev
+                    updated = model.update(coords - previous['coords'],
+                                           gradient_cur - gradient_prev)
+                    data['last_update'] = bool(updated)
+            data['lbfgs'] = model
+            try:
+                pn, pt, multipliers, info = cart_split(
+                    observation.active_gradient, A, c, model.apply,
+                    self.trust_radius, eta=eta, normal_share=self.normal_share,
+                    tangent_cap=self.tangent_cap, rtol=self.sqp_rank_tol)
+                step = pn + pt
+            except Exception as first:
+                model.clear()
+                try:
+                    pn, pt, multipliers, info = cart_split(
+                        observation.active_gradient, A, c, model.apply,
+                        self.trust_radius, eta=eta,
+                        normal_share=self.normal_share,
+                        tangent_cap=self.tangent_cap, rtol=self.sqp_rank_tol)
+                    step = pn + pt
+                    reset = True
+                except Exception:
+                    raise CrossingStageFailure(
+                        '%s linear solve failed: %s' % (data.get('label', 'SQP'),
+                                                        first))
+        else:
+            B = data.get('hessian')
+            if B is None or B.shape != (n, n):
+                B = np.eye(n)
+            if previous is not None and previous.get('coords') is not None:
+                if (not self._columns_consistent(previous.get('A'), A)
+                        or observation.raw_parts.get('is_baseline', True)):
+                    B = np.eye(n)
+                    reset = True
+                elif previous['coords'].size == coords.size:
+                    lam_prev = np.asarray(previous['lambda'], dtype=np.float64)
+                    gradient_prev = previous['m'] + previous['A'] @ lam_prev
+                    gradient_cur = observation.active_gradient + A @ lam_prev
+                    B, updated = damped_bfgs_update(
+                        B, coords - previous['coords'],
+                        gradient_cur - gradient_prev)
+                    data['last_update'] = bool(updated)
+            try:
+                step, multipliers, info = split_step(
+                    B, observation.active_gradient, A, c,
+                    self.trust_radius, eta=eta,
+                    normal_share=self.normal_share,
+                    tangent_cap=self.tangent_cap, rtol=self.sqp_rank_tol)
+            except Exception as first:
+                B = np.eye(n)
+                try:
+                    step, multipliers, info = split_step(
+                        B, observation.active_gradient, A, c,
+                        self.trust_radius, eta=eta,
+                        normal_share=self.normal_share,
+                        tangent_cap=self.tangent_cap, rtol=self.sqp_rank_tol)
+                    reset = True
+                except Exception:
+                    raise CrossingStageFailure(
+                        '%s linear solve failed: %s' % (data.get('label', 'SQP'),
+                                                        first))
+            data['hessian'] = B
+        data['multipliers'] = multipliers
+        data['last_point'] = {
+            'coords': coords.copy(), 'm': observation.active_gradient.copy(),
+            'A': A.copy(), 'lambda': np.asarray(multipliers).copy()}
+        data['reset'] = bool(reset)
+        step_metrics = {
+            'normal_norm': info['normal_norm'],
+            'tangent_norm': info['tangent_norm'],
+            'normal_share': float(self.normal_share),
+            'eta': info['eta'],
+            'direction_source': source,
+            'step_model': 'lbfgs' if use_memory else 'dense',
+            'constraint_error': float(np.max(np.abs(A.T @ step - np.array(
+                [-info['eta'] * float(c)] + [0.0] * (A.shape[1] - 1))))),
+            'step_norm': float(np.linalg.norm(step)),
+        }
+        observation.raw_parts['step_metrics'] = step_metrics
+        self.last_crossing.update({
+            'stage': data.get('label', self.stage).lower(),
+            'normal_norm': info['normal_norm'],
+            'tangent_norm': info['tangent_norm'],
+            'normal_share': float(self.normal_share),
+            'eta': info['eta'],
+            'direction_source': source,
+            'step_model': 'lbfgs' if use_memory else 'dense',
+        })
+        return self._apply_plain_step(state, observation, step)
+
     def _take_sqp_step(self, state, observation):
         data = self._stage_state.setdefault('sqp', {})
-        n = observation.active_gradient.size
-        B = data.get('hessian')
-        if B is None or B.shape != (n, n):
-            B = np.eye(n)
+        data['label'] = 'SQP'
         h = (observation.raw_parts.get('h')
              if self.uses_derivative_coupling else None)
         if h is None and self.uses_derivative_coupling:
             raise CrossingStageFailure(
                 'SQP needs the derivative coupling direction')
         columns = [observation.active_gap]
+        source = 'analytic_gap'
         if h is not None:
             columns.append(h)
+            source = 'analytic_gap_coupling'
         A = np.column_stack(columns)
-        coords = (np.asarray(state.coordinates, dtype=np.float64).reshape(-1)
-                  * self.coord_to_bohr)
-        previous = data.get('last_point')
-        if (previous is not None and not observation.raw_parts.get('is_baseline', True)
-                and previous.get('coords') is not None
-                and previous['coords'].size == coords.size):
-            lam_prev = np.asarray(previous['lambda'], dtype=np.float64)
-            A_prev = previous['A']
-            gradient_prev = previous['m'] + A_prev @ lam_prev
-            gradient_cur = observation.active_gradient + A @ lam_prev
-            step_vec = coords - previous['coords']
-            B, updated = damped_bfgs_update(
-                B, step_vec, gradient_cur - gradient_prev)
-            data['last_update'] = bool(updated)
-        try:
-            step, multipliers, fraction = sqp_step(
-                B, observation.active_gradient, observation.active_gap,
-                observation.gap, self.trust_radius, h=h,
-                rtol=self.sqp_rank_tol)
-        except Exception as first:
-            B = np.eye(n)
-            try:
-                step, multipliers, fraction = sqp_step(
-                    B, observation.active_gradient, observation.active_gap,
-                    observation.gap, self.trust_radius, h=h,
-                    rtol=self.sqp_rank_tol)
-            except Exception:
-                raise CrossingStageFailure(
-                    'SQP linear solve failed: %s' % first)
-        data['hessian'] = B
-        data['multipliers'] = multipliers
-        data['last_point'] = {
-            'coords': coords.copy(), 'm': observation.active_gradient.copy(),
-            'A': A.copy(), 'lambda': np.asarray(multipliers).copy()}
-        self.last_crossing.update({'stage': 'sqp', 'sqp_fraction': fraction})
-        return self._apply_plain_step(state, observation, step)
+        return self._split_cartesian_step(
+            state, observation, A, observation.gap, 1.0, data, source)
 
     def _apply_plain_step(self, state, observation, displacement):
-        coords_2d = np.asarray(state.coordinates, dtype=np.float64)
-        coords_bohr = coords_2d.reshape(-1) * self.coord_to_bohr
-        displacement = self.apply_constraint(state, displacement)
-        displacement = self._apply_trust_radius(displacement)
-        self.last_displacement = displacement.copy()
-        if self.history['displacements']:
-            self.history['displacements'][-1] = displacement.copy()
-        image = getattr(getattr(state, 'pmd', None), 'system', None)
-        image = getattr(image, 'image', None) if image is not None else None
-        self._apply_step(state, coords_bohr[:coords_2d.size], coords_2d,
-                         None, displacement, image=copy.deepcopy(image))
-        norm = float(np.linalg.norm(displacement))
-        self._last_step = {'eval_id': observation.eval_id,
-                           'radius': float(self.trust_radius),
-                           'step_norm': norm,
-                           'touched': bool(norm >= 0.99 * self.trust_radius)}
-        self.iteration += 1
-        self._observed_unstepped = False
-        self._pending_action = None
-        return state
+        return self._apply_cartesian_displacement(
+            state, observation, displacement, step_model=self.stage,
+            direction_source=observation.raw_parts.get(
+                'step_metrics', {}).get('direction_source', 'unknown'))
 
     def run(self, state):
         if not self.uses_evaluation_control:
@@ -902,15 +1351,19 @@ class CrossingOptimizer(MinimaOptimizer):
         if not self.uses_evaluation_control or self._current is None:
             return super().convergence(state)
         observation = self._current
-        if observation.raw_parts.get('rankable', True) is False:
-            return False, self._empty_report()
+        rankable = observation.raw_parts.get('rankable', True) is not False
+        coords = np.asarray(state.coordinates, dtype=np.float64)
+        atom_size = int(coords.size)
         disp = (self.last_displacement if self.last_displacement is not None
-                else np.zeros(np.asarray(state.coordinates).size))
-        atom_disp = np.asarray(disp, dtype=np.float64).reshape(-1)
+                else np.zeros(observation.effective_gradient.size))
+        disp = np.asarray(disp, dtype=np.float64).reshape(-1)
+        atom_disp = disp[:atom_size]
+        cell_disp = disp[atom_size:] if disp.size > atom_size else np.zeros(0)
         split = self.constraint_split
-        mobile = (int(split.get('mobile_components', atom_disp.size))
-                  if split is not None else int(atom_disp.size))
-        disp_rms = float(np.sqrt(np.sum(atom_disp * atom_disp) / max(mobile, 1)))
+        mobile = (int(split.get('mobile_components', atom_size))
+                  if split is not None else int(atom_size))
+        disp_rms = float(np.sqrt(np.sum(atom_disp * atom_disp)
+                                 / max(mobile, 1)))
         disp_max = float(np.max(np.abs(atom_disp))) if atom_disp.size else 0.0
         delta_e = float(observation.raw_parts.get('delta_e', 0.0))
         report = {
@@ -925,10 +1378,69 @@ class CrossingOptimizer(MinimaOptimizer):
         }
         if split is not None:
             report['Constraint'] = split
+        cell_ok = True
+        if self.cell_variables:
+            residual = np.asarray(observation.residual, dtype=np.float64)
+            cell_force = (residual[atom_size:atom_size + len(CELL_COMPONENT_SLOTS)]
+                          if residual.size >= atom_size + len(CELL_COMPONENT_SLOTS)
+                          else np.zeros(len(CELL_COMPONENT_SLOTS)))
+            lattice = self._cell_lattice(state)
+            flat = lattice.reshape(-1).copy()
+            if (self.history['coordinates']
+                    and self.history['coordinates'][-1].size
+                    >= atom_size + len(CELL_COMPONENT_SLOTS)):
+                flat[list(CELL_COMPONENT_SLOTS)] = (
+                    self.history['coordinates'][-1]
+                    [atom_size:atom_size + len(CELL_COMPONENT_SLOTS)])
+            lattice = flat.reshape(3, 3)
+            cell_grad_rms = float(np.sqrt(np.mean(cell_force ** 2)))
+            cell_grad_max = float(np.max(np.abs(cell_force)))
+            cell_disp_rms = (float(np.sqrt(np.mean(cell_disp ** 2)))
+                             if cell_disp.size else 0.0)
+            cell_disp_max = (float(np.max(np.abs(cell_disp)))
+                             if cell_disp.size else 0.0)
+            stress = cell_force_to_stress(cell_force, lattice)
+            pressure = au_pressure_to_bar(stress[np.tril_indices(3)])
+            cell_stress_rms = float(np.sqrt(np.mean(pressure ** 2)))
+            cell_stress_max = float(np.max(np.abs(pressure)))
+            strain = (np.abs(cell_disp)
+                      / np.linalg.norm(lattice, axis=1)[list(_SLOT_ROWS)]
+                      if cell_disp.size else np.zeros(0))
+            cell_strain_rms = (float(np.sqrt(np.mean(strain ** 2)))
+                               if strain.size else 0.0)
+            cell_strain_max = (float(np.max(strain)) if strain.size else 0.0)
+            report['External Pressure'] = self.external_pressure
+            if self.cell_coupling == 'isotropic':
+                normal = float(np.trace(
+                    cell_force_to_stress(cell_force, lattice)) / 3.0)
+                bar_normal = float(au_pressure_to_bar(normal))
+                cell_stress_rms = abs(bar_normal)
+                cell_stress_max = abs(bar_normal)
+                direction = self._cell_direction(lattice)
+                scale = (abs(float(np.dot(cell_disp, direction))
+                             / float(np.dot(direction, direction)))
+                         if direction is not None and cell_disp.size else 0.0)
+                cell_strain_rms = cell_strain_max = scale
+            report['Cell Gradient RMS'] = cell_grad_rms
+            report['Cell Gradient Max'] = cell_grad_max
+            report['Cell Displacement RMS'] = cell_disp_rms
+            report['Cell Displacement Max'] = cell_disp_max
+            report['Cell Stress RMS'] = cell_stress_rms
+            report['Cell Stress Max'] = cell_stress_max
+            report['Cell Strain RMS'] = cell_strain_rms
+            report['Cell Strain Max'] = cell_strain_max
+            report['Cell Volume'] = float(abs(np.linalg.det(lattice))
+                                          * self.disp_to_angstrom ** 3)
+            report['Frozen Ride Max'] = float(self.last_frozen_ride)
+            cell_ok = (cell_stress_rms < self.cell_stress_rms_threshold
+                       and cell_stress_max < self.cell_stress_max_threshold
+                       and cell_strain_rms < self.cell_strain_rms_threshold
+                       and cell_strain_max < self.cell_strain_max_threshold)
         gap_ok = self._extra_criteria(report)
         valid_baseline = not observation.raw_parts.get('is_baseline', True)
         converged = bool(
-            valid_baseline
+            rankable
+            and valid_baseline
             and observation.raw_parts.get('delta_e_valid', False)
             and observation.raw_parts.get('disp_valid', False)
             and abs(delta_e) < self.energy_threshold
@@ -936,6 +1448,7 @@ class CrossingOptimizer(MinimaOptimizer):
             and observation.seam_max < self.gradient_max_threshold
             and disp_rms < self.displacement_threshold
             and disp_max < self.displacement_max_threshold
+            and cell_ok
             and gap_ok)
         return converged, report
 

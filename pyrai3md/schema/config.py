@@ -2345,16 +2345,11 @@ class Optimize(BaseModel):
                                  % search)
             if self.opt_use_nac:
                 raise ValueError('opt_cross_search %r needs use_nac false' % search)
-            if self.optimize_cell:
-                raise ValueError('opt_cross_search %r is fixed-cell only'
-                                 % search)
         if search == 'sqp':
             if method == 'mecp' and self.opt_use_nac:
                 raise ValueError('MECP sqp needs use_nac false')
             if method == 'meci' and not self.opt_use_nac:
                 raise ValueError('MECI sqp needs use_nac true and a declared coupling pair')
-            if self.optimize_cell:
-                raise ValueError('opt_cross_search sqp is fixed-cell only')
         if trust == 'legacy' and search != 'projected':
             raise ValueError('opt_cross_trust legacy is only allowed with '
                              'opt_cross_search projected')

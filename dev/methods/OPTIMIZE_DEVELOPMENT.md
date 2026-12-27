@@ -1,4 +1,4 @@
-Last updated: 2026-12-27 - the MECI/MECP crossing review is merged into section 15.3: evaluation snapshots, residual trust-radius control, recovery, BaekA/UBP/SQP algorithms, auto selection, keywords and output records. Earlier: 2026-10-24 08:45 - the output section now records the run-level `&optimization setup` block, the method-specific rows merged into `&optimization progress`, and the method columns appended to `opt_status.txt` (after the cell columns, before the composite terms). Earlier 2026-10-22 21:40 - the cell half moved out: the cell and periodic material this file
+Last updated: 2026-12-27 - the MECI/MECP crossing review is merged into section 15.3: evaluation snapshots, residual trust-radius control, recovery, BaekA/UBP/SQP algorithms, auto selection, keywords and output records. The OpenMolcas SLAPAF comparison is merged into section 15.4 together with its implemented P0/P1 updates: UBP residual/rank consistency and reseed fix, normal-first Cartesian split with `eta`, L-BFGS linear-memory SQP path, bounded snapshots and in-place restart; P2 adds QM/MM active-region gradient/step statistics and variable-cell joint atomic-plus-lattice stepping/convergence for projected, BaekA, UBP, MECP SQP and MECI SQP (with `h_cell = 0` under the multiscale no-environment-NAC convention). Production QM/MM calibration and optional tangent RFO remain gated. Earlier: 2026-10-24 08:45 - the output section now records the run-level `&optimization setup` block, the method-specific rows merged into `&optimization progress`, and the method columns appended to `opt_status.txt` (after the cell columns, before the composite terms). Earlier 2026-10-22 21:40 - the cell half moved out: the cell and periodic material this file
 carried in sections 10, 15.1, 15.2, 17 and 18 now lives in
 [CELL_OPT_DEVELOPMENT.md](CELL_OPT_DEVELOPMENT.md), and the cell material in those sections here is
 now pointers. No
@@ -247,13 +247,13 @@ step without throwing away the evaluation it already paid for.
 valid for a relaxation, but a crossing step may deliberately raise the average
 energy while it closes the gap. A closed-gap step whose average energy rises
 can therefore produce a negative ratio and repeated quarter-shrinks even though
-the step is working. With `cross_trust=residual` (the default) a fixed-cell
-crossing search resizes on the residual score `S` described in section 15.3:
+the step is working. With `cross_trust=residual` (the default) a crossing
+search resizes on the residual score `S` described in section 15.3:
 a score more than 1.25 times the previous score halves the radius, an improving
 score with a step that touched the radius grows it by 1.5, and otherwise it
-holds. `cross_trust=legacy` keeps the old energy-ratio path for exact
-reproduction; variable-cell crossing searches also keep the old projected
-path until a joint atomic-plus-lattice residual is tested. The probe in section
+holds. A variable-cell run evaluates `S` on the joint atomic-plus-lattice
+residual and judges the cell stress/strain rows with it. `cross_trust=legacy`
+keeps the old energy-ratio path for exact reproduction. The probe in section
 15.3 shows the old path taking 219 steps while the residual controller closes
 the same problem in four.
 
@@ -892,17 +892,22 @@ and are stored with the `opt_` prefix in the schema:
 | `sqp_rank_tol` | `1.0e-10` | strictly between 0 and 1 |
 
 The schema refuses crossing keys on non-crossing methods, enforces the manual
-algorithm/`use_nac`/`use_rfo` pairings and finite ranges, and refuses explicit
-new-algorithm + `optimize_cell` combinations. Auto with a variable cell remains
-on the old projected/legacy path. Normal minima, GDIIS and TS loops do not enter
-the observation/action path.
+algorithm/`use_nac`/`use_rfo` pairings and finite ranges. With `optimize_cell`,
+projected, BaekA, UBP, MECP SQP and MECI SQP with NAC are accepted. Under the
+multiscale convention the environment/cell carries no NAC contribution, so the
+coupling vector is padded to six zero lattice components (`h_cell = 0`); the
+gap direction `d` and average gradient still carry the state-resolved lattice
+stress derivatives. Auto with a variable cell uses the same supported choices.
+Normal minima, GDIIS and TS loops do not enter the observation/action path.
 
 #### Boundaries and verification
 
-- New algorithms and the residual controller are fixed-cell first. A
-  variable-cell crossing still runs projected with the old energy-ratio
-  control until a joint atomic-plus-lattice residual is tested; explicit
-  BaekA/UBP/SQP cell requests are refused.
+- The variable-cell crossing path steps the joint `3N+6` vector, updates
+  lattice/cell/volume and atomic ride, and judges the cell stress/strain rows.
+  Projected, BaekA, UBP, MECP SQP and MECI SQP are supported. For MECI SQP the
+  six lattice entries of the coupling are zero by the multiscale assumption;
+  any future backend that supplies a lattice coupling derivative can replace
+  the zero tail without changing the KKT path.
 - No new NAC, rigid-body removal, multi-center higher-derivative contract or
   cross-process optimizer checkpoint is added here. A restarted process starts
   from the verified geometry; `opt_crossing.jsonl` is an audit trace, not a
@@ -920,6 +925,204 @@ the regression gate. Real Pyrazine ONIOM/QMMM runs use the same acceptance
 record as the review: compare old, residual-only and recovery-enabled groups,
 then extend to the available production set; those external job directories are
 a release check, not a substitute for the local analytic tests.
+
+The OpenMolcas SLAPAF comparison and the resulting crossing-step updates are in
+section 15.4: P0/P1 and the P2 measurement/implementation pieces (QM/MM region
+statistics and variable-cell joint stepping/convergence for supported stages)
+are implemented; production calibration and optional tangent RFO remain gated.
+
+### 15.4 OpenMolcas SLAPAF comparison and crossing-step updates
+
+> **Status.** This section merges the OpenMolcas MECI review. P0 (UBP
+> step/acceptance consistency and reseed) and P1 (normal-first Cartesian split,
+> `eta`, linear-memory SQP, bounded snapshots and in-place restart) are
+> implemented. P2 now records QM/MM active-region gradient/step statistics and
+> wires variable-cell joint atomic-plus-lattice stepping/convergence for
+> projected, BaekA, UBP and MECP SQP; production QM/MM calibration and optional
+> tangent RFO remain gated. No OpenMolcas electronic-structure calculation or
+> rerun of production jobs was performed.
+
+#### Resolved UBP defects and implemented behavior
+
+The two UBP defects recorded by the review are fixed in the current tree:
+
+1. **UBP step and acceptance use the same directions.** The observation is now
+   prepared in one sequence: active-space data, stage basis, then one
+   `_finalize_observation` call that computes `directions`, `residual`, `rank`,
+   `seam_rms/max`, `S` and `Q` from the exact retained directions. For a
+   rotated UBP basis the second column is recorded as `('gap', 'ubp')` and the
+   step, convergence and ranking see rank 2 and the two-direction residual. A
+   seeded point still records only the gap direction, is marked non-rankable,
+   and cannot enter convergence or best-`Q` ranking until a rotation succeeds.
+   The independent single-direction monitor (`raw_parts['single_seam_rms/max']`)
+   remains visible so an estimated plane cannot hide a real gradient. On the
+   review's three-gradient probe the second point reports rank 2, plane seam
+   zero and single-direction seam `0.02`.
+2. **Repeated UBP seed is bounded.** The reseed branch now initialises
+   `count = int(data.get('seed_count', 0)) + 1` before comparing against
+   `ubp_reseeds`, and a successful rotation clears the count. Seed, temporary
+   reduced-rank closure and exhaustion are separate paths; the third point of
+   the review probe returns a seed observation instead of raising
+   `UnboundLocalError`.
+
+Implemented P1 behavior shared by SQP and rotated UBP:
+
+- `crossing.cart_split` solves the normal-first Cartesian split with an inverse
+  curvature action `H(v)`, thin QR of the one/two normalized constraint
+  columns, a small curvature-coupling solve and no full `Z`/projection matrix.
+  The normal correction is limited to `normal_share * R` (initial `0.5 R`), the
+  tangent part to `min(R_T, sqrt(R^2 - ||pN||^2))`, and the total radius
+  remains the existing residual-controller radius. `split_step` is the dense
+  positive-definite wrapper.
+- Constraint scaling uses `eta=1` for MECP and analytic-NAC MECI, and `eta=0.5`
+  for a second direction estimated from rotated UBP history. The signed
+  `c=E_j-E_i` convention is preserved. Historical curvature is cleared or
+  not updated when the constraint columns change sign/invalid direction; the
+  recorded Lagrangian gradient uses one multiplier set per secant.
+- SQP and rotated-UBP steps use the split solver. For dimensions above the
+  `lbfgs_threshold` (300 components), `LimitedMemoryBFGS` supplies `H(v)` with
+  bounded pair history; smaller problems keep the dense positive-definite
+  curvature for exact comparison. The step record stores `||pN||`, `||pT||`,
+  `normal_share`, `eta`, direction source (`analytic_gap`,
+  `analytic_gap_coupling` or `estimated_ubp`), step model, linearized
+  constraint error and step norm in `last_crossing` and the crossing trace.
+  No constraint-gradient history is ever labelled NAC when it is estimated.
+- Snapshot retention is bounded to current, previous, global minimum-gap,
+  per-stage best and the scalar window; `_remember_snapshot` prunes the rest.
+  Evaluation-id de-duplication for retained ids and the existing restore
+  contract are unchanged.
+- A recovery event whose best point is the current point can now perform an
+  in-place restart: it clears curvature/history/window, resets the radius
+  baseline, advances the normal-share profile (`0.5 -> 0.35 -> 0.25`), counts
+  one restart and asks the workflow to step again from the same evaluated
+  point. Once the share profiles or restart budget are exhausted it returns
+  `stall`, avoiding repeated evaluation of the same geometry.
+
+P2 now also records QM/MM active-region gradient/step statistics and builds the
+joint atomic-plus-lattice observation vector with a stress/gap test. The joint
+residual controller, joint step/ride update and cell stress/strain convergence
+rows are wired for variable-cell crossing; projected, BaekA, UBP, MECP SQP and
+MECI SQP are supported. MECI SQP uses `h_cell = 0` under the multiscale
+environment convention (no environment NAC). The QM/MM statistics do not yet
+feed an active-region preconditioner or new thresholds; restricted tangent RFO
+remains a measurement-dependent follow-up.
+
+#### OpenMolcas SLAPAF reference
+
+The local OpenMolcas SLAPAF source (`slapaf_util`, `slapaf` and the users guide)
+defines a different decomposition of a crossing step:
+
+| stage | OpenMolcas behaviour | PyRAI3MD implication |
+|---|---|---|
+| crossing type and second direction | RASSCF spin/spatial symmetry and `EDiff=0` determine whether a NAC constraint is added; different spin or symmetry needs one direction | keep MECI/MECP and specified NAC distinct; do not invent a second direction from spin alone |
+| two-state data | `RootMap` resolves roots; mean energy, signed gap, mean force and force difference are separate; analytic coupling may fall back on a branching-plane update when flagged unusable | preserve the physical gap and mark coupling source as analytic, estimated or missing |
+| constraints | signed gap with one direction, absolute gap with analytic coupling, squared-gap approximation with estimated coupling; second constraint has value zero and coupling derivative | keep signed `c=E_j-E_i`; do not silently turn a squared-gap approximation into the same physical threshold |
+| subspace solve | orthogonally split constraint space `Y` and tangent space `Z`; solve a linear normal correction, include its curvature in the tangent force, then solve the tangent step | a useful reference for a normal-first Cartesian split; not a line-by-line port |
+| curvature and step | rebuild historical Lagrangian gradient at current multipliers, update Hessian, reduce to tangent space, use Newq/RS-RFO | compare step allocation first; Cartesian preconditioning and tangent RFO are later stages |
+| step protection | independently limit normal and tangent moves, plus a maximum single-atom Cartesian displacement check | do not use one total-radius fraction for both components |
+| record and acceptance | check optimisation indicators plus constraint error; HDF5 records gradient difference, root indices, NAC and approximation flags | PyRAI3MD keeps its own independent physical-gap check and adds source/approximation fields |
+
+For local illustration, with `c=E_j-E_i`, `d=∇c`, `m=∇mean` and `A` the
+constraint-gradient columns (`Y` spanning `A`, `Z` its orthogonal complement),
+the SLAPAF-style model is
+
+```text
+pN = -Y (A^T Y)^-1 r
+gT = Z^T (m + B pN)
+BT = Z^T B Z
+p  = pN + Z pT
+```
+
+This is a mathematical summary, not a claim of identical source lines. With a
+full-rank quadratic model and no truncation, the tangent Newton step and the
+full-space KKT step can coincide; truncation, curvature, coordinates and the
+tangent solver create the practical differences. The actual SLAPAF source also
+limits normal and tangent components separately and checks a maximum atomic
+Cartesian move. The current PyRAI3MD SQP starts from a Cartesian identity
+curvature and forms its update from the previous multipliers; the plan compares
+step allocation before changing that Cartesian model or introducing RFO.
+
+#### Remaining P2 plan
+
+P0 and P1 are recorded as implemented above; their acceptance checks are part
+of the regression section below. The implemented P2 measurement pieces are:
+
+- Every crossing observation derives the active region from the plan/task
+  metadata (`partition_indices` for QM/MM, layer-0 positive-contribution
+  `region_indices` for ONIOM) and records QM, MM and global gradient RMS/max in
+  `raw_parts['region_stats']` and `opt_crossing.jsonl`. Step metrics record the
+  matching QM/MM/global per-atom step RMS, maximum step and maximum single-atom
+  displacement. A run without an identified active region records global
+  statistics and empty QM/MM counts; the global convergence requirement is
+  unchanged.
+- For a variable-cell crossing the observation builder builds the joint
+  `(3N + 6)` atomic-plus-lattice mean and gap vectors from the two
+  state-resolved stress tensors; the joint gap test compares the six lattice
+  entries with `stress_to_cell_force` of the state stress difference. The
+  active projection leaves the six lattice components intact while applying
+  atomic constraint projection to the head. The BFGS/split step path now
+  applies the joint displacement through `_apply_step` with lattice ride,
+  updates lattice/cell/volume, and convergence judges the cell gradient,
+  stress, strain and volume rows. The fluxional layered case with only a
+  whole-system stress uses the whole-system cell mean and marks the missing gap
+  lattice derivative as `none: box carried by the outer layer`.
+
+The following remain planned because they need production calibration or are
+not enabled yet:
+
+- Variable-cell projected/BaekA/UBP/MECP-SQP/MECI-SQP runs now use the joint
+  residual controller and cell convergence rows; production comparisons remain
+  the release check before changing defaults or preconditioning. MECI SQP uses
+  `h_cell = 0` because the multiscale environment supplies no NAC; auto follows
+  the same supported stage choices on a moving cell.
+- The QM/MM statistics are recorded but do not yet feed an active-region
+  preconditioner or a changed threshold. Compare the same active region with
+  different outer-layer sizes first; precondition the environment only as a
+  separate experiment after step allocation is understood. Never clip individual
+  atoms in a way that breaks `A^T p` without rechecking constraints.
+- Consider a restricted tangent RFO only after the normal/tangent split is
+  measured. Compare step allocation, then Cartesian preconditioning, then RFO,
+  without changing convergence thresholds at the same time.
+- The dense curvature path remains for problems at or below the L-BFGS
+  threshold and for ordinary minima/TS/GDIIS; only the crossing SQP/rotated-UBP
+  path switches to the linear-memory action above the threshold.
+
+#### Regression and release gates
+
+1. **P0 gate (implemented):** `test_optimizer_crossing.py` covers UBP
+   seed→rotate→reseed, rank/residual consistency at the rotated point, the
+   single-direction monitor, bounded reseed and the review's three-gradient
+   probe; the crossing/optimizer/workflow/constraint regression set passes.
+2. **P1 split gate (implemented locally):** for a full-rank untruncated
+   quadratic model the split step equals the dense KKT step; with truncation
+   it preserves the normal prediction and respects the total radius; `eta=1`
+   and `eta=0.5` give the documented `d^T p`; rotated UBP uses the split solver
+   with `eta=0.5`; the large path above 300 components uses L-BFGS and records
+   its step model. The 30,000/300,000-component review prototypes remain a
+   scaling check rather than a claim made by the local suite.
+3. **P2 measurement gate (implemented locally):** QM/MM region selection
+   records QM, MM and global gradient/step statistics; variable-cell crossing
+   tests update the lattice through the joint step, report cell
+   gradient/stress/strain/volume rows and match the six lattice gap entries to
+   `stress_to_cell_force` of the state stress difference. The following
+   production physical gate is still required before changing defaults or
+   enabling active-region preconditioning.
+4. **Physical gate:** compare against the same starting geometry, electronic
+   method, thresholds, state pair and root identity, using electronic
+   evaluation count as the primary cost. Start with Pyrazine S1/S0 ONIOM to
+   compare predicted versus actual gap closure, then S2/S1 QM/MM to watch for
+   re-opening after approaching the crossing. Record `||pN||`, `||pT||`,
+   predicted/next `c`, coupling source, rank/condition, maximum atom
+   displacement and memory. Reference OpenMolcas cases 651 (ethylene analytic
+   coupling), 652 (estimated CH2NH2+ direction), 654 (acrolein singlet-triplet)
+   and 653 (singlet negative control) are comparison fixtures, not expected
+   pass/fail labels by themselves.
+5. **Scope gate:** keep the independent PyRAI3MD gap check, do not use a
+   historical/estimated direction as analytic NAC, do not introduce internal
+   coordinates or a full-dimensional null-space matrix for production, and do
+   not claim an efficiency gain until the production comparisons above are
+   recorded. The known SLAPAF historical-plane assignment bug is not copied;
+   use three or more non-coplanar gradients to compare projection matrices.
 
 ---
 

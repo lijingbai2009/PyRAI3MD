@@ -8,11 +8,14 @@ from types import SimpleNamespace
 import numpy as np
 
 from pyrai3md.workflow.optimizer.crossing import (
-    at_sigma, baeka_parts, baeka_update, choose_stage, recovery_plan,
-    resize, scores, sqp_step, stalled, ubp,
+    LimitedMemoryBFGS, at_sigma, baeka_parts, baeka_update, cart_split,
+    choose_stage, recovery_plan, resize, scores, split_step, sqp_step,
+    stalled, ubp,
 )
 from pyrai3md.workflow.optimizer.meci import MECIOptimizer
 from pyrai3md.workflow.optimizer.mecp import MECPOptimizer
+from pyrai3md.utilities.lattice import (CELL_COMPONENT_SLOTS,
+                                        stress_to_cell_force)
 
 
 def _probe_state(optimizer, x=1.0):
@@ -99,6 +102,46 @@ class TestCrossingKernels(unittest.TestCase):
             choose_stage('meci', 'auto', True, False, 'ubp',
                          'repeated_stall', ('baeka', 'ubp')),
             'ubp')
+
+    def test_cartesian_split_preserves_constraints_and_normal_priority(self):
+        matrix = np.eye(3)
+        gradient = np.array([0.0, 0.0, 1.0])
+        A = np.array([[0.2, 0.0], [0.0, 1.0], [0.0, 0.0]])
+        for eta in (1.0, 0.5):
+            step, multipliers, info = split_step(
+                matrix, gradient, A, 0.024, 0.3, eta=eta)
+            self.assertLessEqual(np.linalg.norm(step), 0.3 + 1e-12)
+            self.assertTrue(np.allclose(A.T @ step, [-eta * 0.024, 0.0]))
+            self.assertAlmostEqual(info['normal_norm'], 0.12 * eta)
+            self.assertAlmostEqual(step[2], -np.sqrt(
+                0.3 ** 2 - info['normal_norm'] ** 2))
+        # A full-rank untruncated split equals the dense KKT solution.
+        rng = np.random.default_rng(42)
+        for k in (1, 2):
+            for _ in range(5):
+                D = rng.normal(size=(12, 12))
+                B = D.T @ D + np.eye(12)
+                m = rng.normal(size=12)
+                columns = rng.normal(size=(12, k))
+                split, _, _ = split_step(B, m, columns, 0.024, 100.0)
+                dense = sqp_step(B, m, columns[:, 0], 0.024, 100.0,
+                                 h=columns[:, 1] if k == 2 else None)[0]
+                self.assertTrue(np.allclose(split, dense, atol=1e-9))
+        pn, pt, _multipliers, info = cart_split(
+            gradient, A, 0.024, lambda value: value, 0.3)
+        self.assertAlmostEqual(np.linalg.norm(pn + pt), 0.3)
+        self.assertLessEqual(info['normal_norm'], 0.15 + 1e-12)
+
+    def test_limited_memory_inverse_has_bounded_history(self):
+        model = LimitedMemoryBFGS(3, memory=2)
+        vector = np.array([1.0, 2.0, 3.0])
+        self.assertTrue(np.allclose(model.apply(vector), vector))
+        for index in range(4):
+            self.assertTrue(model.update(
+                np.array([1.0, 0.0, 0.0]) * (index + 1),
+                np.array([2.0, 0.0, 0.0]) * (index + 1)))
+        self.assertEqual(len(model.pairs), 2)
+        self.assertFalse(model.update([1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]))
 
 
 class _CrossingCalculator:
@@ -246,6 +289,255 @@ class TestCrossingEvaluationControl(unittest.TestCase):
                                 1e-5, 3e-4, 4.5e-4, count=8)
         self.assertAlmostEqual(value, np.sqrt(0.36 / 8) / 3e-4)
         self.assertGreater(ranking, value)
+
+    def test_ubp_basis_drives_the_recorded_residual_and_reseed_is_bounded(self):
+        optimizer = MECIOptimizer(active_state=0, active_state_j=1,
+                                  cross_search='ubp', use_nac=False)
+        state = _probe_state(optimizer)
+        flags = []
+        for index, direction in enumerate(np.eye(3)[[0, 0, 2]], 1):
+            mean = np.array([0.0, 0.02, 0.0])
+            state.result = {
+                'energy': [0.0, 1.0e-6],
+                'gradient': np.array([mean - direction / 2,
+                                      mean + direction / 2])[:, None, :]}
+            obs = optimizer.observe_evaluation(state, index)
+            if index == 1:
+                converged, report = optimizer.convergence(state)
+                self.assertFalse(converged)
+                self.assertIsNotNone(report['Energy'])
+            flags.append(obs.raw_parts['ubp_flag'])
+            if index == 2:
+                self.assertEqual(obs.directions, ('gap', 'ubp'))
+                self.assertEqual(obs.rank, 2)
+                self.assertAlmostEqual(obs.seam_max, 0.0, places=12)
+                self.assertAlmostEqual(obs.raw_parts['single_seam_max'],
+                                       0.02, places=12)
+            if index == 3:
+                self.assertEqual(obs.raw_parts['ubp_flag'], 'seed')
+                self.assertEqual(obs.rank, 1)
+        self.assertEqual(flags, ['seed', 'rotate', 'seed'])
+        bounded = MECIOptimizer(active_state=0, active_state_j=1,
+                                cross_search='ubp', use_nac=False,
+                                ubp_reseeds=0)
+        state = _probe_state(bounded)
+        for index, direction in enumerate(np.eye(3)[[0, 2]], 1):
+            mean = np.array([0.0, 0.02, 0.0])
+            state.result = {
+                'energy': [0.0, 1.0e-6],
+                'gradient': np.array([mean - direction / 2,
+                                      mean + direction / 2])[:, None, :]}
+            obs = bounded.observe_evaluation(state, index)
+        self.assertTrue(obs.raw_parts.get('ubp_degenerate'))
+        self.assertEqual(bounded.next_action().kind, 'stall')
+
+    def test_snapshot_memory_is_bounded_to_current_best_and_windows(self):
+        optimizer = MECIOptimizer(active_state=0, active_state_j=1,
+                                  use_nac=False)
+        state = _probe_state(optimizer)
+        for index in range(1, 8):
+            state.result = _pair_result(state, -0.2)
+            optimizer.observe_evaluation(state, index)
+        self.assertLessEqual(len(optimizer._restore_snapshots), 5)
+        self.assertLessEqual(len(optimizer._window), 8)
+        self.assertIn(optimizer._current.eval_id,
+                      optimizer._restore_snapshots)
+
+    def test_sqp_large_path_uses_linear_memory_model(self):
+        optimizer = MECPOptimizer(active_state=0, active_state_j=1,
+                                  cross_search='sqp')
+        natom = 101
+        state = SimpleNamespace(
+            coordinates=np.zeros((natom, 3)),
+            constraint_plan=lambda: SimpleNamespace(is_empty=True),
+            pmd=SimpleNamespace(system=SimpleNamespace()))
+        state.update_system = lambda updates: vars(state).update(updates)
+        gradient = np.zeros((2, natom, 3))
+        gradient[0, 0, 0] = 0.0
+        gradient[1, 0, 0] = 0.2
+        gradient[0, 1, 1] = 0.02
+        gradient[1, 1, 1] = 0.02
+        state.result = {'energy': [0.0, 0.024], 'gradient': gradient}
+        optimizer.observe_evaluation(state, 1)
+        optimizer.compute_next_geometry(state)
+        data = optimizer._stage_state['sqp']
+        self.assertIn('lbfgs', data)
+        self.assertNotIn('hessian', data)
+        self.assertEqual(optimizer._current.raw_parts['step_metrics']['step_model'],
+                         'lbfgs')
+
+    def test_a_restart_can_rebuild_the_model_at_the_current_best(self):
+        optimizer = MECIOptimizer(active_state=0, active_state_j=1,
+                                  use_nac=False, cross_window=4,
+                                  cross_restarts=1, trust_radius=1.0e-4)
+        state = _probe_state(optimizer)
+        for index in range(1, 5):
+            state.result = {
+                'energy': [0.0, 0.024 - 1.0e-8 * index],
+                'gradient': np.array([[[0.0, 0.0, 0.0]],
+                                      [[0.0, 0.0, 0.0]]])}
+            optimizer.observe_evaluation(state, index)
+        action = optimizer.next_action()
+        self.assertEqual(action.kind, 'restart')
+        self.assertEqual(optimizer._restart_count, 1)
+        self.assertAlmostEqual(optimizer.normal_share, 0.35)
+
+    def test_qmmm_region_gradient_and_step_statistics_are_recorded(self):
+        optimizer = MECIOptimizer(active_state=0, active_state_j=1,
+                                  use_nac=False)
+        state = SimpleNamespace(
+            coordinates=np.zeros((2, 3)),
+            constraint_plan=lambda: SimpleNamespace(is_empty=True),
+            pmd=SimpleNamespace(system=SimpleNamespace()),
+            theory=[{'partition_indices': [0]}])
+        state.update_system = lambda updates: vars(state).update(updates)
+        mean = np.zeros((2, 3))
+        mean[0, 0] = 1.0
+        mean[1, 1] = 1.0
+        direction = np.zeros((2, 3))
+        direction[0, 0] = 0.2
+        state.result = {
+            'energy': [0.0, 0.02],
+            'gradient': np.array([mean - direction / 2,
+                                  mean + direction / 2])}
+        obs = optimizer.observe_evaluation(state, 1)
+        stats = obs.raw_parts['region_stats']
+        self.assertEqual(stats['qm_indices'], [0])
+        self.assertAlmostEqual(stats['qm_gradient_max'], 0.0, places=12)
+        self.assertAlmostEqual(stats['mm_gradient_max'], 1.0, places=12)
+        self.assertAlmostEqual(stats['global_gradient_max'], 1.0, places=12)
+        optimizer.compute_next_geometry(state)
+        step = obs.raw_parts['step_metrics']['region_stats']
+        self.assertEqual(step['qm_indices'], [0])
+        self.assertIsNotNone(step['global_step_max'])
+        self.assertIsNotNone(step['qm_step_rms'])
+        self.assertIsNotNone(step['mm_step_rms'])
+
+    def test_variable_cell_observation_carries_joint_atomic_lattice_gap(self):
+        optimizer = MECPOptimizer(active_state=0, active_state_j=1,
+                                  cell_variables=True, trust_radius=0.1)
+        stress_i = np.zeros((3, 3))
+        stress_j = np.diag([0.3, 0.0, 0.0])
+        state = SimpleNamespace(
+            coordinates=[[0.0, 0.0, 0.0]],
+            constraint_plan=lambda: SimpleNamespace(is_empty=True),
+            pmd=SimpleNamespace(system=SimpleNamespace(
+                lattice_vector=np.eye(3).tolist(),
+                cell=[1.0, 1.0, 1.0, 90.0, 90.0, 90.0],
+                volume=1.0,
+                image=[[0, 0, 0]],
+                pbc=[1, 1, 1])),
+            theory=[])
+        state.update_system = lambda updates: vars(state).update(updates)
+        state.state_stress = lambda index: stress_i if index == 0 else stress_j
+        state.result = {
+            'energy': [0.0, 0.02],
+            'gradient': np.array([np.zeros((1, 3)),
+                                  np.array([[0.2, 0.0, 0.0]])])}
+        obs = optimizer.observe_evaluation(state, 1)
+        self.assertEqual(obs.active_gap.size, 9)
+        self.assertEqual(obs.active_gradient.size, 9)
+        self.assertEqual(obs.active_components, 9)
+        lattice_bohr = np.eye(3) * optimizer.coord_to_bohr
+        expected = stress_to_cell_force(stress_j - stress_i, lattice_bohr)
+        expected = expected.reshape(-1)[list(CELL_COMPONENT_SLOTS)]
+        self.assertTrue(np.allclose(obs.active_gap[3:], expected,
+                                    atol=1e-10))
+
+    def test_variable_cell_crossing_steps_lattice_and_reports_cell_rows(self):
+        from pyrai3md.data.runtime.state import RuntimeState
+        from pyrai3md.data.state import PyRAIState
+        from pyrai3md.schema.config import PyRAIConfig
+        config = PyRAIConfig()
+        config.system.atoms = ['H']
+        config.system.coordinates = [[0.0, 0.0, 0.0]]
+        config.system.natom = 1
+        config.system.charges = 0
+        config.system.multiplicity = 1
+        config.system.nstate = 2
+        config.system.lattice_vector = np.eye(3).tolist()
+        config.system.cell = [1.0, 1.0, 1.0, 90.0, 90.0, 90.0]
+        config.system.volume = 1.0
+        config.system.pbc = [1, 1, 1]
+        config.system.image = [[0, 0, 0]]
+        state = PyRAIState(runtime=RuntimeState(total_steps=5))
+        state.pmd = config
+        gradient = np.zeros((2, 1, 3))
+        gradient[0, 0, 1] = 0.02
+        gradient[1, 0, 0] = 0.2
+        gradient[1, 0, 1] = 0.02
+        state.set_result({
+            'energy': [0.0, 0.02], 'gradient': gradient,
+            'stress_tensor': np.array([np.zeros((3, 3)),
+                                       np.diag([0.3, 0.0, 0.0])])})
+        optimizer = MECPOptimizer(active_state=0, active_state_j=1,
+                                  cell_variables=True, cross_search='sqp',
+                                  trust_radius=0.1)
+        self.assertTrue(optimizer.uses_evaluation_control)
+        obs = optimizer.observe_evaluation(state, 1)
+        self.assertEqual(obs.active_gap.size, 9)
+        converged, report = optimizer.convergence(state)
+        self.assertFalse(converged)
+        for key in ('Cell Gradient RMS', 'Cell Stress RMS',
+                    'Cell Strain RMS', 'Cell Volume'):
+            self.assertIn(key, report)
+        before = np.asarray(state.pmd.system.lattice_vector, dtype=float).copy()
+        optimizer.compute_next_geometry(state)
+        after = np.asarray(state.pmd.system.lattice_vector, dtype=float)
+        self.assertFalse(np.allclose(before, after))
+        self.assertEqual(optimizer.last_displacement.size, 9)
+
+    def test_variable_cell_meci_sqp_uses_zero_lattice_coupling(self):
+        from pyrai3md.data.runtime.state import RuntimeState
+        from pyrai3md.data.state import PyRAIState
+        from pyrai3md.schema.config import PyRAIConfig
+        config = PyRAIConfig()
+        config.system.atoms = ['H']
+        config.system.coordinates = [[0.0, 0.0, 0.0]]
+        config.system.natom = 1
+        config.system.charges = 0
+        config.system.multiplicity = 1
+        config.system.nstate = 2
+        config.system.lattice_vector = np.eye(3).tolist()
+        config.system.cell = [1.0, 1.0, 1.0, 90.0, 90.0, 90.0]
+        config.system.volume = 1.0
+        config.system.pbc = [1, 1, 1]
+        config.system.image = [[0, 0, 0]]
+        config.system.nac_pair_map = [[0, 1]]
+        state = PyRAIState(runtime=RuntimeState(total_steps=5))
+        state.pmd = config
+        gradient = np.zeros((2, 1, 3))
+        gradient[0, 0, 1] = 1.0
+        gradient[1, 0, 0] = 0.2
+        gradient[1, 0, 1] = 1.0
+        state.set_result({
+            'energy': [0.0, 0.02], 'gradient': gradient,
+            'stress_tensor': np.array([np.zeros((3, 3)),
+                                       np.diag([0.3, 0.0, 0.0])]),
+            'nac': np.array([[[0.0, 0.1, 0.0]]])})
+        optimizer = MECIOptimizer(active_state=0, active_state_j=1,
+                                  cell_variables=True, cross_search='sqp',
+                                  use_nac=True, trust_radius=0.1)
+        obs = optimizer.observe_evaluation(state, 1)
+        self.assertEqual(obs.directions, ('gap', 'coupling'))
+        self.assertEqual(obs.rank, 2)
+        self.assertTrue(np.allclose(obs.active_coupling[3:], 0.0))
+        self.assertGreater(np.linalg.norm(obs.active_gap[3:]), 0.0)
+        before = np.asarray(state.pmd.system.lattice_vector, dtype=float).copy()
+        optimizer.compute_next_geometry(state)
+        after = np.asarray(state.pmd.system.lattice_vector, dtype=float)
+        self.assertFalse(np.allclose(before, after))
+
+    def test_variable_cell_crossing_schema_accepts_supported_stages(self):
+        from pyrai3md.schema.config import Optimize
+        Optimize(opt_method='mecp', opt_cross_search='sqp',
+                 optimize_cell=True)
+        Optimize(opt_method='meci', opt_cross_search='baeka',
+                 optimize_cell=True)
+        Optimize(opt_method='meci', opt_cross_search='ubp',
+                 optimize_cell=True)
+        Optimize(opt_method='meci', opt_cross_search='sqp',
+                 opt_use_nac=True, optimize_cell=True)
 
 
 if __name__ == '__main__':

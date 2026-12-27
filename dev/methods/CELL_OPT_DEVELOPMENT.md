@@ -436,6 +436,20 @@ crossing, and the missing gap derivative there is a statement of that design
 boundary, not an owed producer. A layered/multiscale plan sets the term to zero
 by design, because the outer layer carries the cell.
 
+**The evaluation-driven crossing controller uses a joint vector.** For
+`cross_trust=residual` (the default) the observation builder now concatenates
+the atomic and six lattice components from the two state-resolved stresses,
+applies the same seam projection and residual radius to the joint vector, and
+its step path updates lattice/cell/volume with the atomic ride. Convergence
+judges the cell gradient, stress, strain and volume rows alongside the atomic
+criteria. Projected, BaekA, UBP, MECP SQP and MECI SQP are supported on a moving cell.
+For MECI SQP the six lattice entries of the coupling vector are zero by the
+multiscale assumption that the environment/cell contributes no NAC; the gap
+direction and mean gradient still carry the state-resolved lattice stress
+derivatives. `cross_trust=legacy` keeps the older
+`_cell_stress`/`_cell_gap_conjugate` path described above. Details are in
+[OPTIMIZE_DEVELOPMENT.md](OPTIMIZE_DEVELOPMENT.md) sections 15.3 and 15.4.
+
 ### 6.4 When the engine owns the box
 
 **A box a skill-driven path relaxes is the engine's business, and the framework says so by name.**
