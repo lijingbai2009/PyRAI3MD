@@ -313,7 +313,6 @@ class Optimize(Workflow):
         use_nac = bool(params.get('opt_use_nac', False))
         crossing_options = {
             'cross_search': str(params.get('opt_cross_search', 'projected')),
-            'cross_trust': str(params.get('opt_cross_trust', 'residual')),
             'cross_recovery': bool(params.get('opt_cross_recovery', True)),
             'cross_switch': bool(params.get('opt_cross_switch', True)),
             'cross_window': int(params.get('opt_cross_window', 8)),
@@ -630,6 +629,14 @@ class Optimize(Workflow):
                     self._write_crossing_trace(
                         CrossingAction('finish', event='converged'))
                     break
+                # `maxit` bounds electronic evaluations.  Once the last
+                # permitted evaluation has been recorded, do not apply a
+                # restore/switch or propose an unevaluated trial geometry:
+                # the run must end on the geometry the last row describes.
+                if step + 1 >= total_steps:
+                    self._write_crossing_trace(
+                        CrossingAction('finish', event='max_steps'))
+                    break
                 action = self.optimizer.next_action()
                 if action.kind == 'stall':
                     self._write_crossing_trace(action)
@@ -730,16 +737,11 @@ class Optimize(Workflow):
                                 'steps' % self.optimizer.failure_count)
                 break
 
-        # A constrained run evaluates its final structure once more, and only
-        # for the same reason the loop above moves after evaluating: the
-        # optimizer proposes a step, then the freeze and the bond solve take it
-        # back. Without this the last frame of opt_geom.xyz would be a structure
-        # whose energy and gradient were never computed, and the pair the run
-        # reports would describe a geometry the run does not have
-        # (dev/methods/CONSTRAINT_DEVELOPMENT.md section 14, C1-6). An
-        # unconstrained optimization is left exactly as it was: it gains no
-        # evaluation, no history frame and no log block.
-        if not state.constraint_plan().is_empty:
+        # A constrained ordinary run evaluates its final structure once more,
+        # for the reason described in the loop above: it moves before judging
+        # convergence.  A crossing run writes its row before moving and stops
+        # on the last evaluated geometry, so it never needs this extra tail.
+        if not state.constraint_plan().is_empty and not crossing_control:
             self.calculator.sync()
             result = self.calculator.run(target_states=self.target_states)
             state = self.calculator.get_state()
@@ -940,9 +942,6 @@ class Optimize(Workflow):
         }
         if hasattr(optimizer, 'cross_search'):
             setup['Crossing search'] = optimizer.cross_search
-            setup['Crossing trust'] = (
-                optimizer.cross_trust if optimizer.uses_evaluation_control
-                else 'legacy')
             setup['Crossing recovery'] = bool(optimizer.cross_recovery)
         if cell:
             setup['Cell coupling'] = getattr(optimizer, 'cell_coupling', None)

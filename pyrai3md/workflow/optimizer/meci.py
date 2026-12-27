@@ -97,16 +97,15 @@ class CrossingOptimizer(MinimaOptimizer):
     crossing_method = 'meci'
 
     def __init__(self, *args, cross_search='projected',
-                 cross_trust='residual', cross_recovery=True,
-                 cross_switch=True, cross_window=8, cross_restarts=2,
-                 cross_handoffs=2, cross_near=10.0, cross_warmup=3,
-                 baeka_alpha=0.02, baeka_sigma=1.0, baeka_delta=0.025,
+                 cross_recovery=True, cross_switch=True, cross_window=8,
+                 cross_restarts=2, cross_handoffs=2, cross_near=10.0,
+                 cross_warmup=3, baeka_alpha=0.02, baeka_sigma=1.0,
+                 baeka_delta=0.025,
                  baeka_jumps='10,10,25,25,100,100,1000,1000,3000',
                  ubp_reseeds=2, sqp_rank_tol=1.0e-10, **kwargs):
         super().__init__(*args, **kwargs)
         self.last_crossing = {}
         self.cross_search = str(cross_search or 'projected').strip().lower()
-        self.cross_trust = str(cross_trust or 'residual').strip().lower()
         self.cross_recovery = bool(cross_recovery)
         self.cross_switch = bool(cross_switch)
         self.cross_window = int(cross_window)
@@ -123,9 +122,9 @@ class CrossingOptimizer(MinimaOptimizer):
         self.ubp_reseeds = int(ubp_reseeds)
         self.sqp_rank_tol = float(sqp_rank_tol)
         self.initial_trust_radius = float(self.trust_radius)
-        # Evaluation-driven control is the new fixed-cell path. Legacy trust
-        # and variable-cell runs keep the old MinimaOptimizer loop untouched.
-        self.uses_evaluation_control = (self.cross_trust == 'residual')
+        # Crossing searches are evaluation-driven; there is no legacy
+        # energy-ratio branch left in the workflow.
+        self.uses_evaluation_control = True
         self.stage = (None if self.cross_search == 'auto'
                       else self.cross_search)
         self.requested_search = self.cross_search
@@ -726,7 +725,7 @@ class CrossingOptimizer(MinimaOptimizer):
     def next_action(self):
         if self._pending_action is not None:
             return self._pending_action
-        if self._current is None or not self.uses_evaluation_control:
+        if self._current is None:
             return CrossingAction('step')
         obs = self._current
         if self.cross_search == 'auto':
@@ -1335,8 +1334,6 @@ class CrossingOptimizer(MinimaOptimizer):
                 'step_metrics', {}).get('direction_source', 'unknown'))
 
     def run(self, state):
-        if not self.uses_evaluation_control:
-            return super().run(state)
         if not self._observed_unstepped or self._current is None:
             next_id = 1 if self._current is None else self._current.eval_id + 1
             self.observe_evaluation(state, next_id)
@@ -1348,7 +1345,7 @@ class CrossingOptimizer(MinimaOptimizer):
         return self.compute_next_geometry(state)
 
     def convergence(self, state):
-        if not self.uses_evaluation_control or self._current is None:
+        if self._current is None:
             return super().convergence(state)
         observation = self._current
         rankable = observation.raw_parts.get('rankable', True) is not False

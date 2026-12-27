@@ -172,7 +172,6 @@ OPTIMIZE_TYPES = {
     'opt_use_rfo': 'b',
     'opt_use_nac': 'b',
     'opt_cross_search': 's',
-    'opt_cross_trust': 's',
     'opt_cross_recovery': 'b',
     'opt_cross_switch': 'b',
     'opt_cross_window': 'i',

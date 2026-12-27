@@ -295,10 +295,8 @@ DEFAULT = {
     # coupling explicitly; only `opt_method: meci` reads it.
     'opt_use_nac': False,
     # Crossing-search controls. The default keeps the projected branching
-    # search while moving the radius decision to the gap/seam residual;
-    # cross_trust=legacy reproduces the old energy-ratio rule exactly.
+    # search while moving the radius decision to the gap/seam residual.
     'opt_cross_search': 'projected',
-    'opt_cross_trust': 'residual',
     'opt_cross_recovery': True,
     'opt_cross_switch': True,
     'opt_cross_window': 8,
@@ -2104,7 +2102,6 @@ class Optimize(BaseModel):
     # Crossing search mode and control. Only meci/mecp read these; the
     # projected search remains the default and auto must be requested.
     opt_cross_search: str = DEFAULT['opt_cross_search']
-    opt_cross_trust: str = DEFAULT['opt_cross_trust']
     opt_cross_recovery: bool = DEFAULT['opt_cross_recovery']
     opt_cross_switch: bool = DEFAULT['opt_cross_switch']
     opt_cross_window: int = DEFAULT['opt_cross_window']
@@ -2286,22 +2283,17 @@ class Optimize(BaseModel):
     def _check_crossing_options(self):
         method = str(self.opt_method or '').strip().lower()
         search = str(self.opt_cross_search or '').strip().lower()
-        trust = str(self.opt_cross_trust or '').strip().lower()
         allowed_search = ('projected', 'auto', 'baeka', 'ubp', 'sqp')
         if search not in allowed_search:
             raise ValueError('Unknown opt_cross_search %r. Options: %s'
                              % (self.opt_cross_search,
                                 ', '.join(allowed_search)))
-        if trust not in ('residual', 'legacy'):
-            raise ValueError('Unknown opt_cross_trust %r. Options: residual, legacy'
-                             % self.opt_cross_trust)
         self.opt_cross_search = search
-        self.opt_cross_trust = trust
         def declared(key):
             return getattr(self, key) != DEFAULT.get(key)
 
         cross_fields = (
-            'opt_cross_search', 'opt_cross_trust', 'opt_cross_recovery',
+            'opt_cross_search', 'opt_cross_recovery',
             'opt_cross_switch', 'opt_cross_window', 'opt_cross_restarts',
             'opt_cross_handoffs', 'opt_cross_near', 'opt_cross_warmup',
             'opt_baeka_alpha', 'opt_baeka_sigma', 'opt_baeka_delta',
@@ -2350,9 +2342,6 @@ class Optimize(BaseModel):
                 raise ValueError('MECP sqp needs use_nac false')
             if method == 'meci' and not self.opt_use_nac:
                 raise ValueError('MECI sqp needs use_nac true and a declared coupling pair')
-        if trust == 'legacy' and search != 'projected':
-            raise ValueError('opt_cross_trust legacy is only allowed with '
-                             'opt_cross_search projected')
         if self.opt_use_rfo and search != 'projected':
             raise ValueError('use_rfo is only allowed with projected crossing search')
         baeka_keys = {'opt_baeka_alpha', 'opt_baeka_sigma', 'opt_baeka_delta',

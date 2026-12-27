@@ -247,15 +247,13 @@ step without throwing away the evaluation it already paid for.
 valid for a relaxation, but a crossing step may deliberately raise the average
 energy while it closes the gap. A closed-gap step whose average energy rises
 can therefore produce a negative ratio and repeated quarter-shrinks even though
-the step is working. With `cross_trust=residual` (the default) a crossing
-search resizes on the residual score `S` described in section 15.3:
-a score more than 1.25 times the previous score halves the radius, an improving
-score with a step that touched the radius grows it by 1.5, and otherwise it
-holds. A variable-cell run evaluates `S` on the joint atomic-plus-lattice
-residual and judges the cell stress/strain rows with it. `cross_trust=legacy`
-keeps the old energy-ratio path for exact reproduction. The probe in section
-15.3 shows the old path taking 219 steps while the residual controller closes
-the same problem in four.
+the step is working. A crossing search resizes on the residual score `S`
+described in section 15.3: a score more than 1.25 times the previous score
+halves the radius, an improving score with a step that touched the radius
+grows it by 1.5, and otherwise it holds. A variable-cell run evaluates `S` on
+the joint atomic-plus-lattice residual and judges the cell stress/strain rows
+with it. The probe in section 15.3 shows the retired old path taking 219 steps
+while the residual controller closes the same problem in four.
 
 ---
 
@@ -365,7 +363,7 @@ Mapping rules:
 - flat agent config: `qualification/certification/converter.py yaml_to_config` forwards optimize section keywords with the `opt_` prefix (unprefixed short names are not schema fields and would be dropped);
 - the workflow reads `opt_*` keys through `PyRAIState.optimize_params` and caps the loop with `opt_maxit` (Section 3).
 
-For an askable `opt_method`, the framework expands the task jobtype to `energy gradient` and runs its own optimization loop; skills only provide energy and gradients. A two-surface method additionally requests `state_i` and `state_j` per step through `Calculator.run(target_states=...)`. Crossing-specific keywords (`cross_search`, `cross_trust`, `cross_recovery`, `cross_window`, `cross_restarts`, `cross_handoffs`, `cross_near`, `cross_warmup`, `baeka_*`, `ubp_reseeds`, `sqp_rank_tol`) follow the same `optimize` short-name → `opt_` schema rule; their defaults, exclusions and routing are in section 15.3. A cell run asks for one thing more: `optimize_cell` is what makes `planning/resolver.py::_derive_stress` append the `stress` capability, so the engine is consulted for a lattice derivative as well as a gradient. The keyword keeps its own name on that path - `OPTIMIZE_PASSTHROUGH_KEYS` in `schema/adapter.py` - and a #355 regression test reads the shipped examples through all three carriers, because the prefixing this set prevents once invented `opt_optimize_cell`, a name no model owns, and a run relaxed its atoms while its box sat still.
+For an askable `opt_method`, the framework expands the task jobtype to `energy gradient` and runs its own optimization loop; skills only provide energy and gradients. A two-surface method additionally requests `state_i` and `state_j` per step through `Calculator.run(target_states=...)`. Crossing-specific keywords (`cross_search`, `cross_recovery`, `cross_window`, `cross_restarts`, `cross_handoffs`, `cross_near`, `cross_warmup`, `baeka_*`, `ubp_reseeds`, `sqp_rank_tol`) follow the same `optimize` short-name → `opt_` schema rule; their defaults, exclusions and routing are in section 15.3. A cell run asks for one thing more: `optimize_cell` is what makes `planning/resolver.py::_derive_stress` append the `stress` capability, so the engine is consulted for a lattice derivative as well as a gradient. The keyword keeps its own name on that path - `OPTIMIZE_PASSTHROUGH_KEYS` in `schema/adapter.py` - and a #355 regression test reads the shipped examples through all three carriers, because the prefixing this set prevents once invented `opt_optimize_cell`, a name no model owns, and a run relaxed its atoms while its box sat still.
 
 ---
 
@@ -692,9 +690,9 @@ repeat quarter-shrinks until the radius reached its floor. The single-degree-of-
 probe with `E_i=(a-0.012)x`, `E_j=(a+0.012)x` shows the defect without any
 electronic reference: the old MECI and MECP paths take 219 evaluations at
 `a=-0.2` and stop at a gap of `0.02091834`, while changing only the sign of
-`a` closes in three; replacing the radius rule closes either sign in four.
-`cross_trust=legacy` keeps the old path byte-for-byte for reproducing such a
-case.
+`a` closes in three; replacing the radius rule closes either sign in four. The
+old energy-ratio leg was retired after no examples or external inputs used it;
+only the residual controller remains.
 
 #### One observed evaluation, one decision
 
@@ -725,6 +723,13 @@ Every valid electronic evaluation, including one that triggers a restore,
 writes one progress row and one frame describing that evaluated geometry. The
 first point of a run, a restore or a stage handoff is a baseline: its `Delta E`
 and displacement do not count as convergence progress until the next point.
+
+`maxit` bounds electronic evaluations. On the last permitted evaluation the
+crossing loop records that point and ends on its geometry: it does not apply a
+restore/switch action afterwards, propose an unevaluated next step, or run the
+ordinary constrained final-evaluation tail. The final trace record carries
+`event: max_steps` when the budget rather than convergence ended the run; this
+keeps the evaluated geometry, last status row and evaluation count aligned.
 
 The loop writes `opt_crossing.jsonl` beside the ordinary products. Each record
 carries at least `eval_id`, `stage`, `requested`/`effective` algorithm, event
@@ -797,9 +802,8 @@ silently succeeding.
 
 **Projected** (`cross_search: projected`, the default) keeps the historical
 step direction on the average gradient with the branching plane removed and the
-gap term added. With `cross_trust=residual` it uses the evaluation controller
-and residual radius; with `cross_trust=legacy` it runs the old loop and energy
-ratio unchanged.
+gap term added. It uses the evaluation controller and residual radius; the old
+energy-ratio loop is retired.
 
 **BaekA** (`cross_search: baeka`, manual or auto for embedded no-NAC searches)
 uses `p=delta^2/(delta+alpha)`, `F=mean+sigma*p`, the zero-continuous derivative
@@ -876,7 +880,6 @@ and are stored with the `opt_` prefix in the schema:
 | keyword | default | rule |
 |---|---:|---|
 | `cross_search` | `projected` | `projected/auto/baeka/ubp/sqp`; `baeka/ubp` only MECI no-NAC; `sqp` only MECP no-NAC or MECI with reliable NAC |
-| `cross_trust` | `residual` | `residual` or `legacy`; `legacy` only manual projected |
 | `cross_recovery` | `true` | false stops on stagnation/re-opening with a best point |
 | `cross_switch` | `true` | auto stage switching only |
 | `cross_window` | `8` | even integer `>=4` |
@@ -918,9 +921,8 @@ Normal minima, GDIIS and TS loops do not enter the observation/action path.
   SQP acceptance without changing the step kernels.
 
 The qualification suite `test_optimizer_crossing.py` carries the review's
-numerical assertions, the sign-independent probe, the `legacy` reproduction,
-single-observation idempotency, exact restore, workflow trace/best-point output
-and route table. The existing optimizer/workflow/constraint/cell suites remain
+numerical assertions, the sign-independent probe, single-observation
+idempotency, exact restore, workflow trace/best-point output and route table. The existing optimizer/workflow/constraint/cell suites remain
 the regression gate. Real Pyrazine ONIOM/QMMM runs use the same acceptance
 record as the review: compare old, residual-only and recovery-enabled groups,
 then extend to the available production set; those external job directories are

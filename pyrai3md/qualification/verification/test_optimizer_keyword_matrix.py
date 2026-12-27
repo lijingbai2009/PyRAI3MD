@@ -64,7 +64,6 @@ VALUES = {
     'opt_use_nac': (True, None),
     'opt_trust_radius': (0.125, 'trust_radius'),
     'opt_cross_search': ('baeka', 'cross_search'),
-    'opt_cross_trust': ('legacy', 'cross_trust'),
     'opt_cross_recovery': (False, 'cross_recovery'),
     'opt_cross_switch': (False, 'cross_switch'),
     'opt_cross_window': (10, 'cross_window'),

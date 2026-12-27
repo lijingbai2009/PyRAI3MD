@@ -205,6 +205,24 @@ class TestCrossingWorkflow(unittest.TestCase):
         os.chdir(self._cwd)
         self._tmpdir.cleanup()
 
+    def test_auto_maxit_stops_on_the_last_evaluated_geometry(self):
+        from pyrai3md.workflow.optimize import Optimize
+        import json
+        state = _workflow_state(1)
+        state.pmd.optimize.opt_cross_search = 'auto'
+        before = np.asarray(state.coordinates, dtype=float).copy()
+        calculator = _CrossingCalculator(state)
+        Optimize(calculator=calculator, maxiter=1).run()
+        self.assertEqual(calculator.calls, 1)
+        self.assertTrue(np.allclose(np.asarray(state.coordinates, dtype=float),
+                                    before))
+        with open('opt_status.txt') as handler:
+            self.assertEqual(len(handler.read().splitlines()), 2)
+        with open('opt_crossing.jsonl') as handler:
+            records = [json.loads(line) for line in handler if line.strip()]
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]['event'], 'max_steps')
+
     def test_the_crossing_loop_writes_trace_and_best_point(self):
         from pyrai3md.workflow.optimize import Optimize
         import json
@@ -224,7 +242,7 @@ class TestCrossingWorkflow(unittest.TestCase):
 
 class TestCrossingEvaluationControl(unittest.TestCase):
 
-    def test_residual_radius_is_sign_independent_and_legacy_reproduces(self):
+    def test_residual_radius_is_sign_independent(self):
         for cls, a in ((MECIOptimizer, -0.2), (MECPOptimizer, -0.2),
                        (MECIOptimizer, 0.2)):
             options = {} if cls is MECPOptimizer else {'use_nac': False}
@@ -239,19 +257,6 @@ class TestCrossingEvaluationControl(unittest.TestCase):
                 optimizer.run(state)
             self.assertLess(step, 10, '%s %s did not close in ten steps'
                             % (cls.__name__, a))
-        legacy = MECIOptimizer(active_state=0, active_state_j=1,
-                               trust_radius=0.3, use_nac=False,
-                               cross_trust='legacy')
-        legacy.score = 0.024 / legacy.gap_threshold
-        state = _probe_state(legacy)
-        for step in range(220):
-            x = state.coordinates[0][0] * 1.8897259886
-            state.result = _pair_result(state, -0.2)
-            if abs(0.024 * x) < legacy.gap_threshold or step == 219:
-                break
-            legacy.run(state)
-        self.assertEqual(step, 219)
-        self.assertAlmostEqual(abs(0.024 * x), 0.02091834375, places=8)
 
     def test_one_evaluation_is_observed_once_and_repeated_reads_are_pure(self):
         optimizer = MECIOptimizer(active_state=0, active_state_j=1,
